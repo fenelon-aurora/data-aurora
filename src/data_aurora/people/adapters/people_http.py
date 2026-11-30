@@ -14,10 +14,11 @@ from urllib.parse import quote, urlparse
 
 import requests
 
-from data_aurora.people.domain.entities import CloseExpiredResult, DeadlineReminderCycle, DeadlineRemindersResult
 from data_aurora.people.domain.entities import (
     SAVE_ACTIONS,
     CloseExpiredResult,
+    DeadlineReminderCycle,
+    DeadlineRemindersResult,
     FacetEvidenceInput,
     PendingConversation,
     PendingFacetEvidence,

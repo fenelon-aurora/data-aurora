@@ -90,7 +90,10 @@ DEFAULT_ARGS = {
     default_args=DEFAULT_ARGS,
     params={
         "dry_run": Param(False, type="boolean", description="Só lista quem seria lembrado, sem enviar"),
-        "days_before": Param(3, type="integer", minimum=1, maximum=30, description="Lembra todo dia a partir de N dias antes do prazo, até o dia do prazo"),
+        "days_before": Param(
+            3, type="integer", minimum=1, maximum=30,
+            description="Lembra todo dia a partir de N dias antes do prazo, até o dia do prazo",
+        ),
     },
     tags=["data-aurora", "people", "ciclo"],
 )

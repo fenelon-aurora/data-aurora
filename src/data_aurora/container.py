@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
-from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
+from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
 from data_aurora.shared.domain.errors import ConfigError

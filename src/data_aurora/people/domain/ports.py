@@ -3,10 +3,9 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from data_aurora.people.domain.entities import CloseExpiredResult, DeadlineRemindersResult
-from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.people.domain.entities import (
     CloseExpiredResult,
+    DeadlineRemindersResult,
     FacetEvidenceInput,
     PendingFacetEvidence,
     SaveFacetEvidenceResult,
