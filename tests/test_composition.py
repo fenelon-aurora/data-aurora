@@ -32,3 +32,22 @@ def test_container_monta_sem_ler_segredo(monkeypatch):
     monkeypatch.setenv("PEOPLE_API_URL", "https://people.example/api/v1")
     container = build_container()
     assert container.settings.people_service_key_secret_id == "grant/prod/people-provisioner"
+
+
+def test_container_monta_evidencia_sem_exigir_ia(monkeypatch):
+    # IA_API_URL só é exigida quando a DAG de evidência chama a IA.
+    monkeypatch.setenv("PEOPLE_API_URL", "https://people.example/api/v1")
+    monkeypatch.setenv("DATA_ENVIRONMENT", "dev")
+    container = build_container()
+    assert container.settings.ia_api_url == ""
+    assert container.settings.ia_service_key_secret_id == "ia/dev/internal-service-key"
+    with pytest.raises(ConfigError, match="ia_api_url"):
+        container.generate_facet_evidence.execute()
+
+
+def test_settings_da_ia(monkeypatch):
+    monkeypatch.setenv("IA_API_URL", "https://ia.example/")
+    monkeypatch.setenv("IA_SERVICE_KEY_SECRET_ID", "ia/prod/outra")
+    settings = load_settings()
+    assert settings.ia_api_url == "https://ia.example"
+    assert settings.ia_service_key_secret_id == "ia/prod/outra"

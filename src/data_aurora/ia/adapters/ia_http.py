@@ -1,0 +1,114 @@
+"""Cliente HTTP da IA (serviço-a-serviço), rotas `/api/v1/ia/internal/*`.
+
+Chave de serviço no header `x-aurora-service-key`, lida do Secrets Manager (`ia/<env>/internal-service-key`).
+Cada chamada gera uma linha `ia.http` com método, rota, status e latência. Nunca se loga corpo de requisição
+nem de resposta: a entrada traz texto de colaborador.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from urllib.parse import urlparse
+
+import requests
+
+from data_aurora.shared.domain.entities import ExtractionVersion
+from data_aurora.shared.domain.errors import ExtractionVersionMismatchError, UpstreamError
+from data_aurora.shared.logging import get_logger, log_event
+
+logger = get_logger(__name__)
+
+SERVICE = "ia"
+SERVICE_KEY_HEADER = "x-aurora-service-key"
+FACET_EVIDENCE_VERSION_PATH = "/api/v1/ia/internal/facet-evidence/version"
+FACET_EVIDENCE_PATH = "/api/v1/ia/internal/facet-evidence"
+
+
+def _error_code(resp: requests.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    return str(body.get("code") or "") if isinstance(body, dict) else ""
+
+
+def _json(resp: requests.Response, path: str) -> dict:
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise UpstreamError(SERVICE, f"{path} resposta não é JSON", resp.status_code) from exc
+    if not isinstance(body, dict):
+        raise UpstreamError(SERVICE, f"{path} resposta não é um objeto JSON", resp.status_code)
+    return body
+
+
+class IaHttpAdapter:
+    """`base_url` é a origem da API da IA, sem caminho (as rotas já trazem `/api/v1/ia`).
+
+    Aceita uma função para que a URL só seja exigida quando a IA é chamada (as outras DAGs não precisam dela).
+    """
+
+    def __init__(
+        self,
+        base_url: str | Callable[[], str],
+        service_key: Callable[[], str],
+        timeout_seconds: float = 30.0,
+        session: requests.Session | None = None,
+    ) -> None:
+        self._base_url_source = base_url
+        self._service_key = service_key
+        self._timeout = timeout_seconds
+        self._session = session or requests.Session()
+
+    def _base_url(self) -> str:
+        source = self._base_url_source
+        return (source() if callable(source) else source).rstrip("/")
+
+    def _call(self, method: str, path: str, **kwargs) -> requests.Response:
+        base_url = self._base_url()
+        host = urlparse(base_url).netloc or base_url
+        headers = {SERVICE_KEY_HEADER: self._service_key()}
+        inicio = time.monotonic()
+        try:
+            resp = getattr(self._session, method.lower())(
+                f"{base_url}{path}", headers=headers, timeout=self._timeout, **kwargs
+            )
+        except requests.RequestException as exc:
+            log_event(
+                logger, "ia.http", logging.ERROR, metodo=method, host=host, rota=path,
+                erro=type(exc).__name__, latencia_ms=(time.monotonic() - inicio) * 1000, timeout_s=self._timeout,
+            )
+            raise UpstreamError(SERVICE, f"{path} {type(exc).__name__}") from exc
+        log_event(
+            logger, "ia.http", logging.INFO if resp.status_code < 400 else logging.ERROR,
+            metodo=method, host=host, rota=path, status=resp.status_code,
+            latencia_ms=(time.monotonic() - inicio) * 1000,
+        )
+        return resp
+
+    def extraction_version(self) -> ExtractionVersion:
+        path = FACET_EVIDENCE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        version = str(body.get("extractionVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem extractionVersion", resp.status_code)
+        return ExtractionVersion(
+            extraction_version=version,
+            rubric_digest=str(body.get("rubricDigest") or ""),
+            model_version=str(body.get("modelVersion") or ""),
+        )
+
+    def extract(self, body: dict) -> dict:
+        """Extrai a evidência por faceta de uma conversa. O corpo é a entrada do People, sem mudança."""
+        path = FACET_EVIDENCE_PATH
+        resp = self._call("POST", path, json=body)
+        if resp.status_code == 200:
+            return _json(resp, path)
+        code = _error_code(resp)
+        if resp.status_code == 409 and code == "extraction_version_mismatch":
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("extractionVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)

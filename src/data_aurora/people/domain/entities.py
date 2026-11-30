@@ -46,3 +46,78 @@ class DeadlineRemindersResult:
     @property
     def pending(self) -> int:
         return sum(c.collaborators + c.managers for c in self.cycles if not c.already_reminded)
+
+
+@dataclass(frozen=True)
+class PendingConversation:
+    """Conversa com evidência por faceta ausente ou desatualizada (`GET /internal/facet-evidence/pending`)."""
+
+    conversation_id: str
+    cycle_id: str = ""
+    company_id: str = ""
+    input_digest: str = ""
+
+
+@dataclass(frozen=True)
+class PendingFacetEvidence:
+    extraction_version: str
+    total: int
+    conversations: tuple[PendingConversation, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class FacetEvidenceInput:
+    """Entrada de uma conversa para a IA. `body` é opaco: vai para a IA sem mudança e nunca é logado.
+
+    `body` é None quando o People diz que a conversa não existe (`not_found`) ou deixou de ser elegível
+    (`not_eligible`) entre a listagem e a leitura; `reason` traz o código.
+    """
+
+    conversation_id: str
+    body: dict | None = None
+    reason: str = ""
+
+
+SAVE_ACTIONS = ("created", "replaced", "unchanged")
+
+
+@dataclass(frozen=True)
+class SaveFacetEvidenceResult:
+    """Resultado do `PUT /internal/conversations/:id/facet-evidence`.
+
+    `action` é `created`, `replaced`, `unchanged` ou `conflict` (409 `input_digest_changed`: a entrada mudou
+    entre a leitura e a gravação; a conversa volta como pendente na próxima execução).
+    """
+
+    action: str
+    rows: int = 0
+    current_digest: str = ""
+
+    @property
+    def conflict(self) -> bool:
+        return self.action == "conflict"
+
+
+@dataclass(frozen=True)
+class GenerateFacetEvidenceResult:
+    """Resumo de uma execução de `people_generate_facet_evidence`. Só ids e contagens."""
+
+    extraction_version: str
+    pending_total: int
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    created: tuple[str, ...] = field(default_factory=tuple)
+    replaced: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: tuple[str, ...] = field(default_factory=tuple)
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    dry_run: bool = False
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.created + self.replaced
+
+    @property
+    def changed(self) -> bool:
+        """Algo para o time ver: gravou, deu conflito ou deu erro."""
+        return bool(self.processed or self.conflicts or self.errors)

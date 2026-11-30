@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
+from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
 from data_aurora.shared.domain.errors import ConfigError
@@ -23,6 +25,7 @@ class Container:
     healthcheck: HealthCheck
     close_expired_collections: CloseExpiredCollections
     send_deadline_reminders: SendDeadlineReminders
+    generate_facet_evidence: GenerateFacetEvidence
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -41,11 +44,27 @@ def build_container(settings: Settings | None = None) -> Container:
             return key
 
         people = PeopleHttpAdapter(settings.people_api_url, people_service_key, settings.http_timeout_seconds)
+
+        # A IA só é exigida quando chamada: as outras DAGs não precisam de IA_API_URL.
+        def ia_api_url() -> str:
+            settings.require("ia_api_url")
+            return settings.ia_api_url
+
+        def ia_service_key() -> str:
+            settings.require("ia_service_key_secret_id")
+            secret = secrets.get_json(settings.ia_service_key_secret_id)
+            key = str(secret.get("service_key") or secret.get("key") or "")
+            if not key:
+                raise ConfigError("segredo da chave de serviço da IA sem o campo 'service_key'")
+            return key
+
+        ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds)
         container = Container(
             settings=settings,
             healthcheck=HealthCheck([people]),
             close_expired_collections=CloseExpiredCollections(people),
             send_deadline_reminders=SendDeadlineReminders(people),
+            generate_facet_evidence=GenerateFacetEvidence(people, ia),
         )
         logger.info("Completed build_container")
         return container

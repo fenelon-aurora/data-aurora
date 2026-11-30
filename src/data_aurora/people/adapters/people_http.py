@@ -2,18 +2,27 @@
 
 Rotas `/internal/*` do People exigem a chave de serviço no header `x-aurora-provisioner-key` (a mesma
 que o Grant usa). A chave vem do Secrets Manager (`grant/<env>/people-provisioner`).
-Cada chamada gera uma linha `people.http` com método, rota, status e latência.
+Cada chamada gera uma linha `people.http` com método, rota, status e latência. Nunca se loga corpo de
+resposta: as rotas de evidência por faceta trazem texto de colaborador.
 """
 from __future__ import annotations
 
 import logging
 import time
 from collections.abc import Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
 from data_aurora.people.domain.entities import CloseExpiredResult, DeadlineReminderCycle, DeadlineRemindersResult
+from data_aurora.people.domain.entities import (
+    SAVE_ACTIONS,
+    CloseExpiredResult,
+    FacetEvidenceInput,
+    PendingConversation,
+    PendingFacetEvidence,
+    SaveFacetEvidenceResult,
+)
 from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.shared.domain.errors import UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
@@ -24,6 +33,32 @@ SERVICE = "people"
 SERVICE_KEY_HEADER = "x-aurora-provisioner-key"
 CLOSE_EXPIRED_PATH = "/internal/cycles/close-expired-collections"
 DEADLINE_REMINDERS_PATH = "/internal/cycles/send-deadline-reminders"
+FACET_EVIDENCE_PENDING_PATH = "/internal/facet-evidence/pending"
+FACET_EVIDENCE_INPUT_PATH = "/internal/conversations/{id}/facet-evidence-input"
+FACET_EVIDENCE_SAVE_PATH = "/internal/conversations/{id}/facet-evidence"
+
+
+def _conversation_path(template: str, conversation_id: str) -> str:
+    return template.format(id=quote(str(conversation_id), safe=""))
+
+
+def _json(resp: requests.Response, path: str) -> dict:
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise UpstreamError(SERVICE, f"{path} resposta não é JSON", resp.status_code) from exc
+    if not isinstance(body, dict):
+        raise UpstreamError(SERVICE, f"{path} resposta não é um objeto JSON", resp.status_code)
+    return body
+
+
+def _error_code(resp: requests.Response) -> str:
+    """Código do erro (`{ "detail", "code" }`) sem levantar; vazio se o corpo não for JSON."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    return str(body.get("code") or "") if isinstance(body, dict) else ""
 
 
 class PeopleHttpAdapter:
@@ -111,3 +146,67 @@ class PeopleHttpAdapter:
             days_before=int(body.get("days_before", days_before)),
             dry_run=bool(body.get("dry_run", dry_run)),
         )
+    def _headers(self) -> dict[str, str]:
+        return {SERVICE_KEY_HEADER: self._service_key()}
+
+    def _request(self, method: str, path: str, **kwargs) -> requests.Response:
+        try:
+            return self._call(method, path, headers=self._headers(), **kwargs)
+        except requests.RequestException as exc:
+            raise UpstreamError(SERVICE, f"{path} {type(exc).__name__}") from exc
+
+    def list_pending_facet_evidence(
+        self, *, extraction_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingFacetEvidence:
+        params: dict[str, str | int] = {"extractionVersion": extraction_version, "limit": int(limit)}
+        if cycle_id:
+            params["cycleId"] = cycle_id
+        path = FACET_EVIDENCE_PENDING_PATH
+        resp = self._request("GET", path, params=params)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        conversations = tuple(
+            PendingConversation(
+                conversation_id=str(c["conversationId"]),
+                cycle_id=str(c.get("cycleId") or ""),
+                company_id=str(c.get("companyId") or ""),
+                input_digest=str(c.get("inputDigest") or ""),
+            )
+            for c in body.get("conversations") or []
+            if isinstance(c, dict) and c.get("conversationId")
+        )
+        return PendingFacetEvidence(
+            extraction_version=str(body.get("extractionVersion") or extraction_version),
+            total=int(body.get("total", len(conversations)) or 0),
+            conversations=conversations,
+        )
+
+    def get_facet_evidence_input(self, conversation_id: str, *, extraction_version: str) -> FacetEvidenceInput:
+        path = _conversation_path(FACET_EVIDENCE_INPUT_PATH, conversation_id)
+        resp = self._request("GET", path, params={"extractionVersion": extraction_version})
+        if resp.status_code == 200:
+            return FacetEvidenceInput(conversation_id, body=_json(resp, path))
+        code = _error_code(resp)
+        if resp.status_code == 404:
+            return FacetEvidenceInput(conversation_id, reason=code or "not_found")
+        if resp.status_code == 409 and code == "not_eligible":
+            return FacetEvidenceInput(conversation_id, reason=code)
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def save_facet_evidence(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult:
+        path = _conversation_path(FACET_EVIDENCE_SAVE_PATH, conversation_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code != "input_digest_changed":
+                raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+            current = _json(resp, path).get("currentDigest")
+            return SaveFacetEvidenceResult("conflict", current_digest=str(current or ""))
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+        action = str(result.get("action") or "")
+        if action not in SAVE_ACTIONS:
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))

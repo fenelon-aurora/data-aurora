@@ -35,3 +35,12 @@ class RunReport:
     error_message: str = ""
     summary: tuple[tuple[str, str], ...] = ()
     url: str = ""
+
+
+@dataclass(frozen=True)
+class ExtractionVersion:
+    """Versão da extração de evidência por faceta (IA). Muda quando muda rubrica, modelo ou limiar."""
+
+    extraction_version: str
+    rubric_digest: str = ""
+    model_version: str = ""

@@ -47,6 +47,7 @@ Regras (as do `ia-aurora/.cursor/rules/02-ia-hexagonal-architecture.mdc`):
 | `data_aurora_healthcheck` | manual | Confere pacote, configuração e `GET /health` do People |
 | `people_close_expired_collections` | 1x por dia, 00:05 de Brasília (`5 3 * * *` UTC). Todo prazo termina às 23:59:59 de Brasília, então só vence algo à meia-noite; retentativa a cada 10 min | Chama `POST /internal/cycles/close-expired-collections` do People (fase 3 de `people-aurora/docs/plan-prazo-encerramento-ciclo.md`). Erro de configuração falha na hora, sem retentativa |
 | `people_send_deadline_reminders` | 1x por dia, 09:00 de Brasília (`0 12 * * *` UTC); 1 retentativa em 10 min | Chama `POST /internal/cycles/send-deadline-reminders` do People: lembrete (e-mails E-08/E-09) a quem não concluiu a conversa, nos ciclos em coleta cujo prazo cai daqui a até 3 dias de calendário (param `days_before`). Um envio por prazo, marcado no log do ciclo; prorrogar gera novo lembrete. `dry_run` só lista |
+| `people_generate_facet_evidence` | 1x por dia, 00:35 de Brasília (`35 3 * * *` UTC), 30 min depois do encerramento; nasce pausada | Evidência por faceta (F6 de `ia-aurora/docs/plan-evidencias-por-faceta-dag.md`, contrato `ia-aurora/docs/contracts/facet-evidence-internal.md`): versão na IA → pendentes no People → por conversa, entrada → IA → `PUT`. Parâmetros `cycle_id`, `dry_run`, `limite` (1–500, padrão 50). Erro numa conversa não para as outras; para a execução: versão da IA mudou no meio (409), chave recusada (401/403) ou todas as conversas falharam. Publica o Dataset `aurora://people/facet_evidence` |
 
 Toda DAG: `catchup=False`, `max_active_runs=1`, tag `data-aurora`.
 
@@ -97,6 +98,8 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `DATA_ENVIRONMENT` | `prod` | `dev`, `demo` ou `prod` (padrão `prod`) |
 | `PEOPLE_API_URL` | `https://q6f4gw4v40.execute-api.us-east-1.amazonaws.com/api/v1` | base da API do People |
 | `PEOPLE_SERVICE_KEY_SECRET_ID` | `grant/prod/people-provisioner` (padrão: `grant/<ambiente>/people-provisioner`) | segredo JSON `{"provisioner_key": "..."}` enviado em `x-aurora-provisioner-key`, a mesma chave que o Grant usa nas rotas `/internal/*` do People |
+| `IA_API_URL` | `https://<api-id>.execute-api.us-east-1.amazonaws.com` | origem da API da IA, sem caminho (as rotas já trazem `/api/v1/ia/internal/...`). Só exigida pela `people_generate_facet_evidence` |
+| `IA_SERVICE_KEY_SECRET_ID` | `ia/prod/internal-service-key` (padrão: `ia/<ambiente>/internal-service-key`) | segredo JSON `{"service_key": "..."}` (aceita também `key`) enviado em `x-aurora-service-key` |
 | `HTTP_TIMEOUT_SECONDS` | `30` | timeout das chamadas HTTP |
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
 
@@ -130,3 +133,5 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 1. **Credencial do deploy:** cadastrar `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` do `ci-auto` nos secrets deste repositório.
 2. **Chave de serviço do People:** a role da task do Airflow precisa de `secretsmanager:GetSecretValue` em `grant/prod/people-provisioner`.
 3. **Configuração:** `PEOPLE_API_URL` e `PEOPLE_SERVICE_KEY_SECRET_ID` no worker (env ou Airflow Variable).
+4. **Chave de serviço da IA:** segredo `ia/<env>/internal-service-key`, `secretsmanager:GetSecretValue` nele para a role
+   da task, e `IA_API_URL` no worker.

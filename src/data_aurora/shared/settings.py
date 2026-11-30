@@ -49,6 +49,8 @@ class Settings:
     aws_region: str
     people_api_url: str
     people_service_key_secret_id: str
+    ia_api_url: str
+    ia_service_key_secret_id: str
     http_timeout_seconds: float
     notify_recipients: tuple[str, ...]
     notify_sender: str
@@ -74,6 +76,10 @@ def load_settings() -> Settings:
             people_service_key_secret_id=read_config(
                 "PEOPLE_SERVICE_KEY_SECRET_ID", f"grant/{environment}/people-provisioner"
             ),
+            ia_api_url=read_config("IA_API_URL").rstrip("/"),
+            ia_service_key_secret_id=read_config(
+                "IA_SERVICE_KEY_SECRET_ID", f"ia/{environment}/internal-service-key"
+            ),
             http_timeout_seconds=float(read_config("HTTP_TIMEOUT_SECONDS", "30")),
             notify_recipients=tuple(
                 e.strip() for e in read_config("NOTIFY_RECIPIENTS", DEFAULT_RECIPIENTS).split(",") if e.strip()
@@ -89,6 +95,8 @@ def load_settings() -> Settings:
             regiao=settings.aws_region,
             people_host=urlparse(settings.people_api_url).netloc or None,
             people_segredo_configurado=bool(settings.people_service_key_secret_id),
+            ia_host=urlparse(settings.ia_api_url).netloc or None,
+            ia_segredo_configurado=bool(settings.ia_service_key_secret_id),
             timeout_s=settings.http_timeout_seconds,
             avisos_destinatarios=len(settings.notify_recipients),
             avisos_sucesso=settings.notify_success,

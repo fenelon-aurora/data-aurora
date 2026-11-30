@@ -17,6 +17,7 @@ def test_dags_carregam_sem_erro():
     assert bag.import_errors == {}
     assert {
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
+        "people_generate_facet_evidence",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -28,3 +29,18 @@ def test_dags_carregam_sem_erro():
     tarefa_lembrete = lembrete.get_task("lembrar")
     # Mesmos avisos SES da outra DAG (mesmos destinatários: data_aurora_notify_recipients).
     assert tarefa_lembrete.on_failure_callback and tarefa_lembrete.on_success_callback
+
+
+def test_dag_de_evidencia_por_faceta():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_generate_facet_evidence")
+    assert dag.schedule_interval == "35 3 * * *"
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    params = dag.params.dump()
+    assert params == {"cycle_id": None, "dry_run": False, "limite": 50}
+    tarefa = dag.get_task("gerar")
+    assert tarefa.on_failure_callback and tarefa.on_success_callback
+    assert tarefa.retries == 2
+    assert [d.uri for d in tarefa.outlets] == ["aurora://people/facet_evidence"]
