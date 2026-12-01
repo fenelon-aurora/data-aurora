@@ -8,6 +8,7 @@ from data_aurora.people.domain.entities import (
     DeadlineRemindersResult,
     FacetEvidenceInput,
     PendingFacetEvidence,
+    PendingFacetScore,
     SaveFacetEvidenceResult,
 )
 from data_aurora.shared.domain.entities import ExtractionVersion, ServiceHealth
@@ -39,3 +40,24 @@ class FacetEvidenceExtractorPort(Protocol):
     def extraction_version(self) -> ExtractionVersion: ...
 
     def extract(self, body: dict) -> dict: ...
+
+
+class FacetScorePeoplePort(Protocol):
+    """Rotas internas da nota por faceta em sombra. A entrada usa `FacetEvidenceInput` (corpo opaco) e a gravação
+    `SaveFacetEvidenceResult` (`conflict` = 409 `evidence_changed`)."""
+
+    def list_pending_facet_score(
+        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingFacetScore: ...
+
+    def get_facet_score_input(self, conversation_id: str, *, score_version: str) -> FacetEvidenceInput: ...
+
+    def save_facet_score(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult: ...
+
+
+class FacetScorerPort(Protocol):
+    """Quem dá a nota (a IA). `score` levanta `ExtractionVersionMismatchError` quando a versão do modelo mudou."""
+
+    def score_version(self) -> str: ...
+
+    def score(self, body: dict) -> dict: ...

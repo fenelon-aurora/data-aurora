@@ -23,6 +23,8 @@ SERVICE = "ia"
 SERVICE_KEY_HEADER = "x-aurora-service-key"
 FACET_EVIDENCE_VERSION_PATH = "/api/v1/ia/internal/facet-evidence/version"
 FACET_EVIDENCE_PATH = "/api/v1/ia/internal/facet-evidence"
+FACET_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-score/version"
+FACET_SCORE_PATH = "/api/v1/ia/internal/facet-score"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -111,4 +113,26 @@ class IaHttpAdapter:
         code = _error_code(resp)
         if resp.status_code == 409 and code == "extraction_version_mismatch":
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("extractionVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def score_version(self) -> str:
+        """Versão do modelo de nota em sombra (`docs/contracts/facet-score-internal.md` da ia-aurora)."""
+        path = FACET_SCORE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        version = str(_json(resp, path).get("scoreVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem scoreVersion", resp.status_code)
+        return version
+
+    def score(self, body: dict) -> dict:
+        """Nota de uma conversa a partir das linhas ativas da evidência (só hashes e offsets)."""
+        path = FACET_SCORE_PATH
+        resp = self._call("POST", path, json=body)
+        if resp.status_code == 200:
+            return _json(resp, path)
+        code = _error_code(resp)
+        if resp.status_code == 409 and code == "score_version_mismatch":
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)

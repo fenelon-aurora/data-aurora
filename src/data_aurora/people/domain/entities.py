@@ -121,3 +121,38 @@ class GenerateFacetEvidenceResult:
     def changed(self) -> bool:
         """Algo para o time ver: gravou, deu conflito ou deu erro."""
         return bool(self.processed or self.conflicts or self.errors)
+
+
+@dataclass(frozen=True)
+class PendingFacetScore:
+    """Conversas com nota por faceta (sombra) ausente ou desatualizada (`GET /internal/facet-score/pending`).
+
+    Em cada `PendingConversation`, `input_digest` é o `evidenceDigest` (as linhas ativas da evidência)."""
+
+    score_version: str
+    total: int
+    conversations: tuple[PendingConversation, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class GenerateFacetScoreResult:
+    """Resumo de uma execução de `people_generate_facet_score`. Só ids e contagens."""
+
+    score_version: str
+    pending_total: int
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    created: tuple[str, ...] = field(default_factory=tuple)
+    replaced: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: tuple[str, ...] = field(default_factory=tuple)
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    dry_run: bool = False
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.created + self.replaced
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.processed or self.conflicts or self.errors)

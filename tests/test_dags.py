@@ -17,7 +17,7 @@ def test_dags_carregam_sem_erro():
     assert bag.import_errors == {}
     assert {
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
-        "people_generate_facet_evidence",
+        "people_generate_facet_evidence", "people_generate_facet_score",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -44,3 +44,17 @@ def test_dag_de_evidencia_por_faceta():
     assert tarefa.on_failure_callback and tarefa.on_success_callback
     assert tarefa.retries == 2
     assert [d.uri for d in tarefa.outlets] == ["aurora://people/facet_evidence"]
+
+
+def test_dag_de_nota_em_sombra():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_generate_facet_score")
+    # Agendada pelo Dataset que a DAG de evidência publica a cada execução bem-sucedida.
+    assert [d.uri for d in dag.dataset_triggers] == ["aurora://people/facet_evidence"]
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 50}
+    tarefa = dag.get_task("gerar")
+    assert tarefa.on_failure_callback and tarefa.on_success_callback
+    assert [d.uri for d in tarefa.outlets] == ["aurora://people/facet_score"]

@@ -22,6 +22,7 @@ from data_aurora.people.domain.entities import (
     FacetEvidenceInput,
     PendingConversation,
     PendingFacetEvidence,
+    PendingFacetScore,
     SaveFacetEvidenceResult,
 )
 from data_aurora.shared.domain.entities import ServiceHealth
@@ -37,6 +38,9 @@ DEADLINE_REMINDERS_PATH = "/internal/cycles/send-deadline-reminders"
 FACET_EVIDENCE_PENDING_PATH = "/internal/facet-evidence/pending"
 FACET_EVIDENCE_INPUT_PATH = "/internal/conversations/{id}/facet-evidence-input"
 FACET_EVIDENCE_SAVE_PATH = "/internal/conversations/{id}/facet-evidence"
+FACET_SCORE_PENDING_PATH = "/internal/facet-score/pending"
+FACET_SCORE_INPUT_PATH = "/internal/conversations/{id}/facet-score-input"
+FACET_SCORE_SAVE_PATH = "/internal/conversations/{id}/facet-score"
 
 
 def _conversation_path(template: str, conversation_id: str) -> str:
@@ -201,6 +205,62 @@ class PeopleHttpAdapter:
         if resp.status_code == 409:
             code = _error_code(resp)
             if code != "input_digest_changed":
+                raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+            current = _json(resp, path).get("currentDigest")
+            return SaveFacetEvidenceResult("conflict", current_digest=str(current or ""))
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+        action = str(result.get("action") or "")
+        if action not in SAVE_ACTIONS:
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
+
+    def list_pending_facet_score(
+        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingFacetScore:
+        params: dict[str, str | int] = {"scoreVersion": score_version, "limit": int(limit)}
+        if cycle_id:
+            params["cycleId"] = cycle_id
+        path = FACET_SCORE_PENDING_PATH
+        resp = self._request("GET", path, params=params)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        conversations = tuple(
+            PendingConversation(
+                conversation_id=str(c["conversationId"]),
+                cycle_id=str(c.get("cycleId") or ""),
+                company_id=str(c.get("companyId") or ""),
+                input_digest=str(c.get("evidenceDigest") or ""),
+            )
+            for c in body.get("conversations") or []
+            if isinstance(c, dict) and c.get("conversationId")
+        )
+        return PendingFacetScore(
+            score_version=str(body.get("scoreVersion") or score_version),
+            total=int(body.get("total", len(conversations)) or 0),
+            conversations=conversations,
+        )
+
+    def get_facet_score_input(self, conversation_id: str, *, score_version: str) -> FacetEvidenceInput:
+        path = _conversation_path(FACET_SCORE_INPUT_PATH, conversation_id)
+        resp = self._request("GET", path, params={"scoreVersion": score_version})
+        if resp.status_code == 200:
+            return FacetEvidenceInput(conversation_id, body=_json(resp, path))
+        code = _error_code(resp)
+        if resp.status_code == 404:
+            return FacetEvidenceInput(conversation_id, reason=code or "not_found")
+        if resp.status_code == 409 and code == "not_eligible":
+            return FacetEvidenceInput(conversation_id, reason=code)
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def save_facet_score(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult:
+        path = _conversation_path(FACET_SCORE_SAVE_PATH, conversation_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code != "evidence_changed":
                 raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
             current = _json(resp, path).get("currentDigest")
             return SaveFacetEvidenceResult("conflict", current_digest=str(current or ""))
