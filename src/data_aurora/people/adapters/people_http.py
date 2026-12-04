@@ -15,6 +15,8 @@ from urllib.parse import quote, urlparse
 import requests
 
 from data_aurora.people.domain.entities import (
+    RUBRIC_PENDING_REASONS,
+    RUBRIC_SAVE_ACTIONS,
     SAVE_ACTIONS,
     CloseExpiredResult,
     DeadlineReminderCycle,
@@ -22,8 +24,11 @@ from data_aurora.people.domain.entities import (
     FacetEvidenceInput,
     PendingConversation,
     PendingFacetEvidence,
+    PendingFacetRubricScore,
     PendingFacetScore,
+    PendingRubricConversation,
     SaveFacetEvidenceResult,
+    SaveFacetRubricResult,
 )
 from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.shared.domain.errors import UpstreamError
@@ -41,6 +46,9 @@ FACET_EVIDENCE_SAVE_PATH = "/internal/conversations/{id}/facet-evidence"
 FACET_SCORE_PENDING_PATH = "/internal/facet-score/pending"
 FACET_SCORE_INPUT_PATH = "/internal/conversations/{id}/facet-score-input"
 FACET_SCORE_SAVE_PATH = "/internal/conversations/{id}/facet-score"
+FACET_RUBRIC_PENDING_PATH = "/internal/facet-rubric-score/pending"
+FACET_RUBRIC_INPUT_PATH = "/internal/conversations/{id}/facet-rubric-score-input"
+FACET_RUBRIC_SAVE_PATH = "/internal/conversations/{id}/facet-rubric-score"
 
 
 def _conversation_path(template: str, conversation_id: str) -> str:
@@ -271,3 +279,68 @@ class PeopleHttpAdapter:
         if action not in SAVE_ACTIONS:
             raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
         return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
+
+    def list_pending_facet_rubric_score(
+        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingFacetRubricScore:
+        params: dict[str, str | int] = {"rubricScoreVersion": rubric_score_version, "limit": int(limit)}
+        if cycle_id:
+            params["cycleId"] = cycle_id
+        path = FACET_RUBRIC_PENDING_PATH
+        resp = self._request("GET", path, params=params)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        conversations = []
+        for c in body.get("conversations") or []:
+            if not isinstance(c, dict) or not c.get("conversationId"):
+                continue
+            motivo = str(c.get("motivo") or "nova")
+            if motivo not in RUBRIC_PENDING_REASONS:
+                raise UpstreamError(SERVICE, f"{path} motivo desconhecido: {motivo[:40]}", resp.status_code)
+            raw_facets = c.get("facetIds")
+            facet_ids = tuple(str(f) for f in raw_facets if f) if isinstance(raw_facets, list) else None
+            conversations.append(PendingRubricConversation(
+                conversation_id=str(c["conversationId"]),
+                cycle_id=str(c.get("cycleId") or ""),
+                company_id=str(c.get("companyId") or ""),
+                input_digest=str(c.get("inputDigest") or ""),
+                motivo=motivo,
+                facet_ids=facet_ids,
+            ))
+        return PendingFacetRubricScore(
+            rubric_score_version=str(body.get("rubricScoreVersion") or rubric_score_version),
+            total=int(body.get("total", len(conversations)) or 0),
+            conversations=tuple(conversations),
+        )
+
+    def get_facet_rubric_score_input(self, conversation_id: str, *, rubric_score_version: str) -> FacetEvidenceInput:
+        path = _conversation_path(FACET_RUBRIC_INPUT_PATH, conversation_id)
+        resp = self._request("GET", path, params={"rubricScoreVersion": rubric_score_version})
+        if resp.status_code == 200:
+            return FacetEvidenceInput(conversation_id, body=_json(resp, path))
+        code = _error_code(resp)
+        if resp.status_code == 404:
+            return FacetEvidenceInput(conversation_id, reason=code or "not_found")
+        if resp.status_code == 409 and code == "not_eligible":
+            return FacetEvidenceInput(conversation_id, reason=code)
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def save_facet_rubric_score(self, conversation_id: str, body: dict) -> SaveFacetRubricResult:
+        path = _conversation_path(FACET_RUBRIC_SAVE_PATH, conversation_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code == "input_changed":
+                current = _json(resp, path).get("currentDigest")
+                return SaveFacetRubricResult("conflict", current_digest=str(current or ""))
+            if code == "not_eligible":
+                return SaveFacetRubricResult("not_eligible")
+            raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+        action = str(result.get("action") or "")
+        if action not in RUBRIC_SAVE_ACTIONS:
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveFacetRubricResult(action, rows=int(result.get("rows") or 0))

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from data_aurora.shared.domain.entities import ExtractionVersion
+from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion
 from data_aurora.shared.domain.errors import ExtractionVersionMismatchError, UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
 
@@ -25,6 +25,8 @@ FACET_EVIDENCE_VERSION_PATH = "/api/v1/ia/internal/facet-evidence/version"
 FACET_EVIDENCE_PATH = "/api/v1/ia/internal/facet-evidence"
 FACET_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-score/version"
 FACET_SCORE_PATH = "/api/v1/ia/internal/facet-score"
+FACET_RUBRIC_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-rubric-score/version"
+FACET_RUBRIC_SCORE_PATH = "/api/v1/ia/internal/facet-rubric-score"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -135,4 +137,34 @@ class IaHttpAdapter:
         code = _error_code(resp)
         if resp.status_code == 409 and code == "score_version_mismatch":
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def rubric_score_version(self) -> RubricScorerVersion:
+        """Versão do avaliador de rubrica (`docs/contracts/facet-rubric-score-internal.md` da ia-aurora)."""
+        path = FACET_RUBRIC_SCORE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        version = str(body.get("rubricScoreVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem rubricScoreVersion", resp.status_code)
+        return RubricScorerVersion(
+            rubric_score_version=version,
+            scorer=str(body.get("scorer") or ""),
+            variant=str(body.get("variant") or ""),
+            model=str(body.get("model") or ""),
+            rubric_digest=str(body.get("rubricDigest") or ""),
+        )
+
+    def rubric_score(self, body: dict) -> dict:
+        """Nota de um lote de facetas (`facetIds`, até 8) de uma conversa. Erro numa faceta volta como linha
+        `estado: erro` (HTTP 200); 409 `rubric_score_version_mismatch` vale para a execução inteira."""
+        path = FACET_RUBRIC_SCORE_PATH
+        resp = self._call("POST", path, json=body)
+        if resp.status_code == 200:
+            return _json(resp, path)
+        code = _error_code(resp)
+        if resp.status_code == 409 and code == "rubric_score_version_mismatch":
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("rubricScoreVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)

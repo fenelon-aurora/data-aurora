@@ -156,3 +156,77 @@ class GenerateFacetScoreResult:
     @property
     def changed(self) -> bool:
         return bool(self.processed or self.conflicts or self.errors)
+
+
+RUBRIC_SAVE_ACTIONS = ("created", "replaced", "merged", "unchanged")
+RUBRIC_PENDING_REASONS = ("nova", "versao", "entrada", "erro")
+
+
+@dataclass(frozen=True)
+class PendingRubricConversation:
+    """Conversa sem nota do avaliador, com nota de outra versão ou entrada, ou com facetas em erro.
+
+    `motivo` é `nova`, `versao`, `entrada` ou `erro`. Em `erro`, `facet_ids` traz só as facetas a repetir; nos
+    outros, `None` (todas as facetas da entrada)."""
+
+    conversation_id: str
+    cycle_id: str = ""
+    company_id: str = ""
+    input_digest: str = ""
+    motivo: str = "nova"
+    facet_ids: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class PendingFacetRubricScore:
+    rubric_score_version: str
+    total: int
+    conversations: tuple[PendingRubricConversation, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class SaveFacetRubricResult:
+    """Resultado do `PUT /internal/conversations/:id/facet-rubric-score`.
+
+    `action` é `created`, `replaced`, `merged`, `unchanged`, `conflict` (409 `input_changed`) ou `not_eligible`
+    (409 `not_eligible`: a evidência por faceta ficou para trás). Nos dois 409 a conversa volta na próxima execução.
+    """
+
+    action: str
+    rows: int = 0
+    current_digest: str = ""
+
+
+@dataclass(frozen=True)
+class GenerateFacetRubricScoreResult:
+    """Resumo de uma execução de `people_generate_facet_rubric_score`. Só ids, contagens e custo estimado."""
+
+    rubric_score_version: str
+    pending_total: int
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    created: tuple[str, ...] = field(default_factory=tuple)
+    replaced: tuple[str, ...] = field(default_factory=tuple)
+    merged: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: tuple[str, ...] = field(default_factory=tuple)
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    # Gravadas, mas com facetas em `erro` (da IA ou de lote que falhou): voltam como pendentes `erro`.
+    with_facet_errors: tuple[str, ...] = field(default_factory=tuple)
+    # Listadas e não tocadas porque o teto de custo da execução foi atingido.
+    not_reached: tuple[str, ...] = field(default_factory=tuple)
+    llm_calls: int = 0
+    estimated_cost_usd: float = 0.0
+    dry_run: bool = False
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.created + self.replaced + self.merged
+
+    @property
+    def budget_reached(self) -> bool:
+        return bool(self.not_reached)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.processed or self.conflicts or self.errors)
