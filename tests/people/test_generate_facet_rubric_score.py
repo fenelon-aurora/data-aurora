@@ -28,6 +28,7 @@ class FakePeople:
 
     def __init__(self, facetas: dict[str, list[str]]) -> None:
         self.facetas = facetas  # conversa -> facetas de `items`
+        self.hards: dict[str, list[str]] = {}  # conversa -> hard skills de `items` (competencyId)
         self.digest = {c: f"d-{c}" for c in facetas}
         self.gravado: dict[str, dict] = {}  # conversa -> {"versao", "digest", "linhas": {faceta: estado}}
         self.atrasadas: set[str] = set()  # 409 not_eligible na entrada
@@ -56,7 +57,9 @@ class FakePeople:
         if conversation_id in self.atrasadas:
             return FacetEvidenceInput(conversation_id, reason="not_eligible")
         items = [{"kind": "facet", "facetId": f} for f in self.facetas[conversation_id]]
-        items += [{"kind": "hard", "competencyId": "x"}, {"kind": "facet", "facetId": "hard_conhecimento:y"}]
+        # Uma faceta com id de hard skill é ignorada; a hard skill de verdade (kind `hard`) entra só onde o teste pede.
+        items += [{"kind": "facet", "facetId": "hard_conhecimento:y"}]
+        items += [{"kind": "hard", "competencyId": h} for h in self.hards.get(conversation_id, [])]
         return FacetEvidenceInput(conversation_id, body={
             "conversationId": conversation_id, "rubricScoreVersion": rubric_score_version,
             "rubricInputDigest": self.digest[conversation_id], "items": items,
@@ -95,7 +98,7 @@ class FakeIa:
 
     def rubric_score(self, body: dict) -> dict:
         ids = tuple(body["facetIds"])
-        assert 1 <= len(ids) <= 8 and not any(f.startswith("hard_") for f in ids)
+        assert 1 <= len(ids) <= 8 and "hard_conhecimento:y" not in ids
         self.lotes.append((body["conversationId"], ids))
         for f in ids:
             if f in self.falhar_lote_com:
@@ -351,3 +354,11 @@ def test_adaptador_people_motivo_desconhecido():
     with pytest.raises(UpstreamError):
         PeopleHttpAdapter("https://p", lambda: "k", 5, session=s).list_pending_facet_rubric_score(
             rubric_score_version="v")
+
+
+def test_hard_skill_vai_para_a_ia_como_linha_de_conhecimento():
+    people, ia = FakePeople({"c1": ["a"]}), FakeIa()
+    people.hards["c1"] = ["sql"]
+    GenerateFacetRubricScore(people, ia).execute()
+    assert ia.lotes == [("c1", ("a", "hard_conhecimento:sql"))]
+    assert [r["facetId"] for r in people.puts[0]["rows"]] == ["a", "hard_conhecimento:sql"]

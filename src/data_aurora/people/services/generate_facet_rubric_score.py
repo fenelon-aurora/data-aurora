@@ -50,14 +50,18 @@ _BUCKETS = ("created", "replaced", "merged", "unchanged", "conflict", "skipped",
 
 
 def _facets_of(body: dict) -> list[str]:
-    """Facetas de `items` (kind `facet`), sem hard skill, na ordem e sem repetição."""
+    """Facetas de `items` (kind `facet`) e hard skills (kind `hard`, como `hard_conhecimento:<competencyId>`),
+    na ordem e sem repetição. A IA avalia as duas: a faceta pela rubrica, a hard skill como conhecimento observado."""
     seen: dict[str, None] = {}
     for item in body.get("items") or []:
-        if not isinstance(item, dict) or item.get("kind") != "facet":
+        if not isinstance(item, dict):
             continue
-        facet_id = str(item.get("facetId") or "")
-        if facet_id and not facet_id.startswith(HARD_SKILL_PREFIX):
-            seen.setdefault(facet_id, None)
+        if item.get("kind") == "facet":
+            facet_id = str(item.get("facetId") or "")
+            if facet_id and not facet_id.startswith(HARD_SKILL_PREFIX):
+                seen.setdefault(facet_id, None)
+        elif item.get("kind") == "hard" and item.get("competencyId"):
+            seen.setdefault(f"{HARD_SKILL_PREFIX}{item['competencyId']}", None)
     return list(seen)
 
 
