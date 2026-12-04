@@ -59,7 +59,10 @@ class IaHttpAdapter:
         service_key: Callable[[], str],
         timeout_seconds: float = 30.0,
         session: requests.Session | None = None,
+        rubric_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
+        # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
+        self._rubric_invoker = rubric_invoker
         self._base_url_source = base_url
         self._service_key = service_key
         self._timeout = timeout_seconds
@@ -161,10 +164,18 @@ class IaHttpAdapter:
         """Nota de um lote de facetas (`facetIds`, até 8) de uma conversa. Erro numa faceta volta como linha
         `estado: erro` (HTTP 200); 409 `rubric_score_version_mismatch` vale para a execução inteira."""
         path = FACET_RUBRIC_SCORE_PATH
-        resp = self._call("POST", path, json=body)
-        if resp.status_code == 200:
-            return _json(resp, path)
-        code = _error_code(resp)
-        if resp.status_code == 409 and code == "rubric_score_version_mismatch":
+        if self._rubric_invoker is not None:
+            status, saida = self._rubric_invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status, code = resp.status_code, ""
+            if status == 200:
+                return _json(resp, path)
+            code = _error_code(resp)
+            saida = {}
+        if status == 200:
+            return saida
+        if status == 409 and code == "rubric_score_version_mismatch":
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("rubricScoreVersion") or ""))
-        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
