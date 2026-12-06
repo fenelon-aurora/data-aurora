@@ -18,6 +18,19 @@ class CloseExpiredResult:
 
 
 @dataclass(frozen=True)
+class CloseDueCampaignsResult:
+    """Resultado do encerramento das campanhas de validação com prazo vencido."""
+
+    closed_campaign_ids: tuple[str, ...] = field(default_factory=tuple)
+    skipped: int = 0
+    dry_run: bool = False
+
+    @property
+    def closed(self) -> int:
+        return len(self.closed_campaign_ids)
+
+
+@dataclass(frozen=True)
 class DeadlineReminderCycle:
     """Um ciclo (e prazo) com lembrete automático: quantos pendentes e quantos e-mails saíram."""
 

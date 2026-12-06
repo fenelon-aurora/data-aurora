@@ -31,6 +31,18 @@ def test_dags_carregam_sem_erro():
     assert tarefa_lembrete.on_failure_callback and tarefa_lembrete.on_success_callback
 
 
+def test_dag_de_encerrar_campanhas_de_validacao():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_close_due_validation_campaigns")
+    assert dag.schedule_interval == "15 3 * * *"
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    assert dag.params.dump() == {"dry_run": False}
+    tarefa = dag.get_task("encerrar")
+    assert tarefa.on_failure_callback and tarefa.on_success_callback
+
+
 def test_dag_de_evidencia_por_faceta():
     from airflow.models import DagBag
 
