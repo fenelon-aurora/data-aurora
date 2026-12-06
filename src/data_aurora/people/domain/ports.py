@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from data_aurora.people.domain.entities import (
+    CloseDueCampaignsResult,
     CloseExpiredResult,
     DeadlineRemindersResult,
     FacetEvidenceInput,
@@ -18,6 +19,8 @@ class PeoplePort(Protocol):
     def health(self) -> ServiceHealth: ...
 
     def close_expired_collections(self, *, dry_run: bool) -> CloseExpiredResult: ...
+
+    def close_due_validation_campaigns(self, *, dry_run: bool) -> CloseDueCampaignsResult: ...
 
     def send_deadline_reminders(self, *, dry_run: bool, days_before: int) -> DeadlineRemindersResult: ...
 

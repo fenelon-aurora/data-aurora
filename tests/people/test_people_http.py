@@ -60,6 +60,24 @@ def test_close_expired_envia_chave_e_le_resultado():
     assert result.closed == 2 and result.skipped == 3 and result.dry_run is True
 
 
+def test_close_due_campaigns_envia_chave_e_le_resultado():
+    session = FakeSession(FakeResponse(200, {"closed_campaign_ids": ["k1"], "skipped": 2, "dry_run": False}))
+    result = adapter(session).close_due_validation_campaigns(dry_run=False)
+    method, url, kwargs = session.calls[0]
+    assert (method, url) == ("POST", "https://people.example/api/v1/internal/validation-campaigns/close-due")
+    assert kwargs["headers"] == {SERVICE_KEY_HEADER: "segredo"}
+    assert kwargs["json"] == {"dry_run": False}
+    assert result.closed == 1 and result.closed_campaign_ids == ("k1",) and result.skipped == 2
+
+
+def test_close_due_campaigns_erro_vira_upstream_error():
+    with pytest.raises(UpstreamError) as err:
+        adapter(FakeSession(FakeResponse(404))).close_due_validation_campaigns(dry_run=False)
+    assert err.value.status == 404
+    with pytest.raises(UpstreamError):
+        adapter(FakeSession(requests.ConnectionError("x"))).close_due_validation_campaigns(dry_run=False)
+
+
 def test_close_expired_erro_http_vira_upstream_error():
     with pytest.raises(UpstreamError) as err:
         adapter(FakeSession(FakeResponse(404))).close_expired_collections(dry_run=False)

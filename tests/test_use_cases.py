@@ -22,6 +22,12 @@ class FakePeople:
         self.dry_runs.append(dry_run)
         return CloseExpiredResult(("c1",), skipped=0, dry_run=dry_run)
 
+    def close_due_validation_campaigns(self, *, dry_run: bool):
+        from data_aurora.people.domain.entities import CloseDueCampaignsResult
+
+        self.dry_runs.append(dry_run)
+        return CloseDueCampaignsResult(("k1", "k2"), skipped=1, dry_run=dry_run)
+
     def send_deadline_reminders(self, *, dry_run: bool, days_before: int) -> DeadlineRemindersResult:
         self.dry_runs.append(dry_run)
         return DeadlineRemindersResult(
@@ -39,6 +45,15 @@ def test_close_expired_repassa_dry_run():
     result = CloseExpiredCollections(people).execute(dry_run=True)
     assert people.dry_runs == [True]
     assert result.closed == 1 and result.dry_run is True
+
+
+def test_close_due_campaigns_repassa_dry_run():
+    from data_aurora.people.services.close_due_validation_campaigns import CloseDueValidationCampaigns
+
+    people = FakePeople()
+    result = CloseDueValidationCampaigns(people).execute(dry_run=True)
+    assert people.dry_runs == [True]
+    assert result.closed == 2 and result.skipped == 1 and result.dry_run is True
 
 
 def test_healthcheck_falha_quando_servico_cai():

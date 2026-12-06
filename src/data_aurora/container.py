@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
+from data_aurora.people.services.close_due_validation_campaigns import CloseDueValidationCampaigns
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
@@ -25,6 +26,7 @@ class Container:
     settings: Settings
     healthcheck: HealthCheck
     close_expired_collections: CloseExpiredCollections
+    close_due_validation_campaigns: CloseDueValidationCampaigns
     send_deadline_reminders: SendDeadlineReminders
     generate_facet_evidence: GenerateFacetEvidence
     generate_facet_score: GenerateFacetScore
@@ -65,6 +67,7 @@ def build_container(settings: Settings | None = None) -> Container:
             settings=settings,
             healthcheck=HealthCheck([people]),
             close_expired_collections=CloseExpiredCollections(people),
+            close_due_validation_campaigns=CloseDueValidationCampaigns(people),
             send_deadline_reminders=SendDeadlineReminders(people),
             generate_facet_evidence=GenerateFacetEvidence(people, ia),
             generate_facet_score=GenerateFacetScore(people, ia),

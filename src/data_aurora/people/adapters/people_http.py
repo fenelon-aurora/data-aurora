@@ -16,6 +16,7 @@ import requests
 
 from data_aurora.people.domain.entities import (
     SAVE_ACTIONS,
+    CloseDueCampaignsResult,
     CloseExpiredResult,
     DeadlineReminderCycle,
     DeadlineRemindersResult,
@@ -34,6 +35,7 @@ logger = get_logger(__name__)
 SERVICE = "people"
 SERVICE_KEY_HEADER = "x-aurora-provisioner-key"
 CLOSE_EXPIRED_PATH = "/internal/cycles/close-expired-collections"
+CLOSE_DUE_CAMPAIGNS_PATH = "/internal/validation-campaigns/close-due"
 DEADLINE_REMINDERS_PATH = "/internal/cycles/send-deadline-reminders"
 FACET_EVIDENCE_PENDING_PATH = "/internal/facet-evidence/pending"
 FACET_EVIDENCE_INPUT_PATH = "/internal/conversations/{id}/facet-evidence-input"
@@ -119,6 +121,23 @@ class PeopleHttpAdapter:
         body = resp.json()
         return CloseExpiredResult(
             closed_cycle_ids=tuple(str(i) for i in body.get("closed_cycle_ids", [])),
+            skipped=int(body.get("skipped", 0)),
+            dry_run=bool(body.get("dry_run", dry_run)),
+        )
+
+    def close_due_validation_campaigns(self, *, dry_run: bool) -> CloseDueCampaignsResult:
+        try:
+            resp = self._call(
+                "POST", CLOSE_DUE_CAMPAIGNS_PATH, json={"dry_run": dry_run},
+                headers={SERVICE_KEY_HEADER: self._service_key()},
+            )
+        except requests.RequestException as exc:
+            raise UpstreamError(SERVICE, type(exc).__name__) from exc
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{CLOSE_DUE_CAMPAIGNS_PATH} recusado", resp.status_code)
+        body = resp.json()
+        return CloseDueCampaignsResult(
+            closed_campaign_ids=tuple(str(i) for i in body.get("closed_campaign_ids", [])),
             skipped=int(body.get("skipped", 0)),
             dry_run=bool(body.get("dry_run", dry_run)),
         )
