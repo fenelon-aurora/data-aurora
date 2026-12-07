@@ -44,3 +44,14 @@ class ExtractionVersion:
     extraction_version: str
     rubric_digest: str = ""
     model_version: str = ""
+
+
+@dataclass(frozen=True)
+class RubricScorerVersion:
+    """Versão do avaliador de rubrica na IA (`GET .../facet-rubric-score/version`)."""
+
+    rubric_score_version: str
+    scorer: str = ""
+    variant: str = ""
+    model: str = ""
+    rubric_digest: str = ""

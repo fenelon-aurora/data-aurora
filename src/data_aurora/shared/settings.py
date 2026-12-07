@@ -51,6 +51,7 @@ class Settings:
     people_service_key_secret_id: str
     ia_api_url: str
     ia_service_key_secret_id: str
+    ia_rubric_score_lambda: str
     http_timeout_seconds: float
     notify_recipients: tuple[str, ...]
     notify_sender: str
@@ -80,6 +81,8 @@ def load_settings() -> Settings:
             ia_service_key_secret_id=read_config(
                 "IA_SERVICE_KEY_SECRET_ID", f"ia/{environment}/internal-service-key"
             ),
+            # Nome da Lambda de worker da IA para o avaliador de rubrica; vazio usa a rota HTTP (corte em 24 s).
+            ia_rubric_score_lambda=read_config("IA_RUBRIC_SCORE_LAMBDA", "").strip(),
             http_timeout_seconds=float(read_config("HTTP_TIMEOUT_SECONDS", "30")),
             notify_recipients=tuple(
                 e.strip() for e in read_config("NOTIFY_RECIPIENTS", DEFAULT_RECIPIENTS).split(",") if e.strip()

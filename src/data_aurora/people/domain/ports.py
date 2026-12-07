@@ -9,10 +9,12 @@ from data_aurora.people.domain.entities import (
     DeadlineRemindersResult,
     FacetEvidenceInput,
     PendingFacetEvidence,
+    PendingFacetRubricScore,
     PendingFacetScore,
     SaveFacetEvidenceResult,
+    SaveFacetRubricResult,
 )
-from data_aurora.shared.domain.entities import ExtractionVersion, ServiceHealth
+from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion, ServiceHealth
 
 
 class PeoplePort(Protocol):
@@ -64,3 +66,26 @@ class FacetScorerPort(Protocol):
     def score_version(self) -> str: ...
 
     def score(self, body: dict) -> dict: ...
+
+
+class FacetRubricPeoplePort(Protocol):
+    """Rotas internas da nota do avaliador de rubrica. A entrada usa `FacetEvidenceInput` (corpo opaco; `reason`
+    `not_eligible` quando a evidência por faceta está atrasada)."""
+
+    def list_pending_facet_rubric_score(
+        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingFacetRubricScore: ...
+
+    def get_facet_rubric_score_input(
+        self, conversation_id: str, *, rubric_score_version: str
+    ) -> FacetEvidenceInput: ...
+
+    def save_facet_rubric_score(self, conversation_id: str, body: dict) -> SaveFacetRubricResult: ...
+
+
+class FacetRubricScorerPort(Protocol):
+    """O avaliador de rubrica (a IA). `rubric_score` levanta `ExtractionVersionMismatchError` quando a versão mudou."""
+
+    def rubric_score_version(self) -> RubricScorerVersion: ...
+
+    def rubric_score(self, body: dict) -> dict: ...

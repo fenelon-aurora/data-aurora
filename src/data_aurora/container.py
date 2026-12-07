@@ -4,10 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
+from data_aurora.ia.adapters.ia_lambda import IaRubricLambdaInvoker
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.services.close_due_validation_campaigns import CloseDueValidationCampaigns
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
+from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
@@ -30,6 +32,7 @@ class Container:
     send_deadline_reminders: SendDeadlineReminders
     generate_facet_evidence: GenerateFacetEvidence
     generate_facet_score: GenerateFacetScore
+    generate_facet_rubric_score: GenerateFacetRubricScore
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -62,7 +65,11 @@ def build_container(settings: Settings | None = None) -> Container:
                 raise ConfigError("segredo da chave de serviço da IA sem o campo 'service_key'")
             return key
 
-        ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds)
+        rubric_invoker = (
+            IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region)
+            if settings.ia_rubric_score_lambda else None
+        )
+        ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker)
         container = Container(
             settings=settings,
             healthcheck=HealthCheck([people]),
@@ -71,6 +78,7 @@ def build_container(settings: Settings | None = None) -> Container:
             send_deadline_reminders=SendDeadlineReminders(people),
             generate_facet_evidence=GenerateFacetEvidence(people, ia),
             generate_facet_score=GenerateFacetScore(people, ia),
+            generate_facet_rubric_score=GenerateFacetRubricScore(people, ia),
         )
         logger.info("Completed build_container")
         return container
