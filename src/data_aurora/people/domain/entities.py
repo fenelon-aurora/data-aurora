@@ -218,10 +218,75 @@ class GenerateFacetRubricScoreResult:
     llm_calls: int = 0
     estimated_cost_usd: float = 0.0
     dry_run: bool = False
+    # 1 = só o colaborador; 2 = + conversa do gestor; 3 = + validação do gestor (`facet-rubric-score-stages.md`).
+    stage: int = 1
 
     @property
     def processed(self) -> tuple[str, ...]:
         return self.created + self.replaced + self.merged
+
+    @property
+    def budget_reached(self) -> bool:
+        return bool(self.not_reached)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.processed or self.conflicts or self.errors)
+
+
+RUBRIC_STAGES = (1, 2, 3)
+MANAGER_READING_SAVE_ACTIONS = ("created", "replaced", "unchanged")
+
+
+@dataclass(frozen=True)
+class PendingManagerReading:
+    """Conversas de gestor concluídas sem leitura, com outra `readingVersion` ou outro `inputDigest`
+    (`GET /internal/manager-readings/pending`). Cada conversa usa `PendingConversation`."""
+
+    reading_version: str
+    total: int
+    conversations: tuple[PendingConversation, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class SaveManagerReadingResult:
+    """Resultado do `PUT /internal/conversations/:id/manager-reading`.
+
+    `action` é `created`, `replaced`, `unchanged`, `conflict` (409 `input_changed`/`input_digest_changed`: a conversa
+    do gestor mudou entre a leitura e a gravação) ou `not_eligible` (409 `not_eligible`). Nos 409 a conversa volta na
+    próxima execução."""
+
+    action: str
+    rows: int = 0
+    current_digest: str = ""
+
+
+@dataclass(frozen=True)
+class GenerateManagerReadingResult:
+    """Resumo da leitura das conversas de gestor. Só ids, contagens e custo estimado."""
+
+    reading_version: str
+    pending_total: int
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    created: tuple[str, ...] = field(default_factory=tuple)
+    replaced: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: tuple[str, ...] = field(default_factory=tuple)
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    # Gravadas com facetas `estado: erro`: o People decide se voltam como pendentes.
+    with_facet_errors: tuple[str, ...] = field(default_factory=tuple)
+    not_reached: tuple[str, ...] = field(default_factory=tuple)
+    # Contagem de linhas gravadas por estado (`com_trechos`, `sem_trechos`, `erro`) e de trechos por escopo.
+    rows_by_state: dict[str, int] = field(default_factory=dict)
+    excerpts_by_scope: dict[str, int] = field(default_factory=dict)
+    llm_calls: int = 0
+    estimated_cost_usd: float = 0.0
+    dry_run: bool = False
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.created + self.replaced
 
     @property
     def budget_reached(self) -> bool:

@@ -27,6 +27,10 @@ FACET_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-score/version"
 FACET_SCORE_PATH = "/api/v1/ia/internal/facet-score"
 FACET_RUBRIC_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-rubric-score/version"
 FACET_RUBRIC_SCORE_PATH = "/api/v1/ia/internal/facet-rubric-score"
+# Leitura da conversa do gestor (ia-aurora `docs/contracts/facet-rubric-score-stages.md` §2.2). A rota de versão não
+# está no contrato: segue o padrão das outras (`.../version`), para o People listar os pendentes por `readingVersion`.
+MANAGER_READING_VERSION_PATH = "/api/v1/ia/internal/manager-reading/version"
+MANAGER_READING_PATH = "/api/v1/ia/internal/manager-reading"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -60,9 +64,11 @@ class IaHttpAdapter:
         timeout_seconds: float = 30.0,
         session: requests.Session | None = None,
         rubric_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        manager_reading_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
         # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
         self._rubric_invoker = rubric_invoker
+        self._manager_reading_invoker = manager_reading_invoker
         self._base_url_source = base_url
         self._service_key = service_key
         self._timeout = timeout_seconds
@@ -142,10 +148,13 @@ class IaHttpAdapter:
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
 
-    def rubric_score_version(self) -> RubricScorerVersion:
-        """Versão do avaliador de rubrica (`docs/contracts/facet-rubric-score-internal.md` da ia-aurora)."""
+    def rubric_score_version(self, stage: int = 1) -> RubricScorerVersion:
+        """Versão do avaliador de rubrica (`docs/contracts/facet-rubric-score-internal.md` da ia-aurora).
+
+        Etapas 2 e 3 (`facet-rubric-score-stages.md` §3.2): a versão inclui a etapa, pedida com `?stage=`. A etapa 1
+        chama a rota sem parâmetro, como sempre."""
         path = FACET_RUBRIC_SCORE_VERSION_PATH
-        resp = self._call("GET", path)
+        resp = self._call("GET", path, params={"stage": int(stage)}) if stage != 1 else self._call("GET", path)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         body = _json(resp, path)
@@ -178,4 +187,32 @@ class IaHttpAdapter:
             return saida
         if status == 409 and code == "rubric_score_version_mismatch":
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("rubricScoreVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    def manager_reading_version(self) -> str:
+        """Versão da leitura da conversa do gestor (muda com prompt, modelo ou rubrica)."""
+        path = MANAGER_READING_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        version = str(_json(resp, path).get("readingVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem readingVersion", resp.status_code)
+        return version
+
+    def manager_reading(self, body: dict) -> dict:
+        """Leitura de uma conversa de gestor (`ManagerReadingInput` → `ManagerReadingOutput`). Pela Lambda de worker
+        (evento `ia.manager.reading`) quando configurada, senão pela rota HTTP."""
+        path = MANAGER_READING_PATH
+        if self._manager_reading_invoker is not None:
+            status, saida = self._manager_reading_invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status = resp.status_code
+            if status == 200:
+                return _json(resp, path)
+            code, saida = _error_code(resp), {}
+        if status == 200:
+            return saida
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)

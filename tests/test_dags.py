@@ -18,6 +18,7 @@ def test_dags_carregam_sem_erro():
     assert {
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
         "people_generate_facet_evidence", "people_generate_facet_score", "people_generate_facet_rubric_score",
+        "people_generate_facet_rubric_stages",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -72,3 +73,23 @@ def test_dag_do_avaliador_de_rubrica():
     assert tarefa.on_failure_callback and tarefa.on_success_callback
     assert tarefa.retries == 1
     assert [d.uri for d in tarefa.outlets] == ["aurora://people/facet_rubric_score"]
+
+
+def test_dag_das_tres_etapas():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_generate_facet_rubric_stages")
+    # Só disparo manual por enquanto: o Dataset da etapa 1 não carrega `dry_run` e dispararia o modo real.
+    assert not dag.dataset_triggers
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
+    ler, etapa_2, etapa_3 = (dag.get_task(t) for t in ("ler_gestor", "etapa_2", "etapa_3"))
+    assert ler.downstream_task_ids == {"etapa_2"} and etapa_2.downstream_task_ids == {"etapa_3"}
+    for tarefa in (ler, etapa_2, etapa_3):
+        assert tarefa.on_failure_callback and tarefa.retries == 1
+    # Um e-mail de sucesso por execução, no fim, com os três passos.
+    assert etapa_3.on_success_callback and not ler.on_success_callback and not etapa_2.on_success_callback
+    assert [d.uri for d in etapa_3.outlets] == ["aurora://people/facet_rubric_stages"]
+    # A DAG da etapa 1 não muda.
+    assert bag.get_dag("people_generate_facet_rubric_score").task_ids == ["gerar"]

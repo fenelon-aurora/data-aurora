@@ -51,3 +51,14 @@ def test_settings_da_ia(monkeypatch):
     settings = load_settings()
     assert settings.ia_api_url == "https://ia.example"
     assert settings.ia_service_key_secret_id == "ia/prod/outra"
+
+
+def test_container_monta_a_leitura_do_gestor_pela_mesma_lambda(monkeypatch):
+    from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING
+
+    monkeypatch.setenv("PEOPLE_API_URL", "https://people.example/api/v1")
+    monkeypatch.setenv("IA_RUBRIC_SCORE_LAMBDA", "worker-dev")
+    container = build_container()
+    ia = container.generate_manager_reading._reader
+    assert ia._manager_reading_invoker._event == EVENT_MANAGER_READING
+    assert ia._manager_reading_invoker._function_name == "worker-dev"

@@ -10,8 +10,10 @@ from data_aurora.people.domain.entities import (
     PendingFacetEvidence,
     PendingFacetRubricScore,
     PendingFacetScore,
+    PendingManagerReading,
     SaveFacetEvidenceResult,
     SaveFacetRubricResult,
+    SaveManagerReadingResult,
 )
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion, ServiceHealth
 
@@ -67,14 +69,16 @@ class FacetScorerPort(Protocol):
 
 class FacetRubricPeoplePort(Protocol):
     """Rotas internas da nota do avaliador de rubrica. A entrada usa `FacetEvidenceInput` (corpo opaco; `reason`
-    `not_eligible` quando a evidência por faceta está atrasada)."""
+    `not_eligible` quando a evidência por faceta está atrasada ou, nas etapas 2 e 3, quando não há insumo novo).
+
+    `stage` 1 chama as rotas sem o parâmetro, como antes das três etapas."""
 
     def list_pending_facet_rubric_score(
-        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50
+        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
     ) -> PendingFacetRubricScore: ...
 
     def get_facet_rubric_score_input(
-        self, conversation_id: str, *, rubric_score_version: str
+        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1
     ) -> FacetEvidenceInput: ...
 
     def save_facet_rubric_score(self, conversation_id: str, body: dict) -> SaveFacetRubricResult: ...
@@ -83,6 +87,27 @@ class FacetRubricPeoplePort(Protocol):
 class FacetRubricScorerPort(Protocol):
     """O avaliador de rubrica (a IA). `rubric_score` levanta `ExtractionVersionMismatchError` quando a versão mudou."""
 
-    def rubric_score_version(self) -> RubricScorerVersion: ...
+    def rubric_score_version(self, stage: int = 1) -> RubricScorerVersion: ...
 
     def rubric_score(self, body: dict) -> dict: ...
+
+
+class ManagerReadingPeoplePort(Protocol):
+    """Rotas internas da leitura da conversa do gestor (`facet-rubric-score-stages.md` §2.1 e §2.3). A entrada usa
+    `FacetEvidenceInput` (corpo opaco; `reason` `not_found` ou `not_eligible`)."""
+
+    def list_pending_manager_readings(
+        self, *, reading_version: str, cycle_id: str | None = None, limit: int = 50
+    ) -> PendingManagerReading: ...
+
+    def get_manager_reading_input(self, conversation_id: str) -> FacetEvidenceInput: ...
+
+    def save_manager_reading(self, conversation_id: str, body: dict) -> SaveManagerReadingResult: ...
+
+
+class ManagerReaderPort(Protocol):
+    """Quem lê a conversa do gestor (a IA, por invocação direta `ia.manager.reading` ou HTTP)."""
+
+    def manager_reading_version(self) -> str: ...
+
+    def manager_reading(self, body: dict) -> dict: ...
