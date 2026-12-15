@@ -24,6 +24,14 @@ visão que não é `por_pessoa`: o pedido é ignorado e contado, sem chamar a IA
 que falha (IA ou People): o pedido fica com erro, nada é gravado e ele volta na próxima execução. Um pedido com erro
 não para os outros. Param a execução a chave recusada (401/403) e o caso em que todos os pedidos iniciados falharam.
 
+CICLO: as visões de ciclo (Visão geral, Entre competências e Entre pessoas) passam pelo mesmo caminho, com entrada no
+People e análise na IA. Sem filtro de pessoas, o enfileiramento pede também Visão geral e Entre competências do
+ciclo (`cycleViews`). Entre pessoas só entra na fila pelo pedido da tela (a combinação de pessoas é escolha do RH) e é
+processada aqui como as demais. A fila é processada com as análises por pessoa primeiro e as de ciclo depois (ordem
+da geração única: por pessoa, depois os outros textos). A Minha Evolução tem instância e passo próprios
+(`evolucao`, EVOL) e não é listada pela instância padrão; visão desconhecida é ignorada e contada. O resumo traz as
+contagens por visão (`by_view`).
+
 Custo: `COST_PER_ANALYSIS_USD` por pessoa é estimativa medida por consumo em dev (15/12/2026), com preço não
 conferido (a IA faz até duas tentativas por análise e não devolve o consumo na resposta; ver a constante).
 Quando a soma estimada passa do teto, nenhum pedido novo
@@ -39,6 +47,7 @@ from data_aurora.people.domain.entities import (
     ENQUEUE_FAILED,
     ENQUEUE_SKIPPED_DRY_RUN,
     ENQUEUE_SKIPPED_NO_CYCLE,
+    RESULT_ANALYSIS_CYCLE_VIEWS,
     RESULT_ANALYSIS_STATUSES,
     RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,
     RESULT_ANALYSIS_VIEW_POR_PESSOA,
@@ -64,6 +73,15 @@ COST_PER_ANALYSIS_USD = 0.30
 # Minha Evolução (contrato EVOL), por pessoa: estimativa, **nunca medida**. Entrada menor que a de Por pessoa (sem
 # números nem perfil inteiro), saída proporcional ao número de facetas, até duas tentativas.
 COST_PER_EVOLUTION_USD = 0.20
+# CICLO: custo estimado por análise de cada visão de ciclo; **nunca medido**. Entrada menor que a da por pessoa (sem
+# as evidências de uma pessoa inteira; em Entre pessoas, evidências recortadas na IA), saída de até 4 ou 5 achados.
+COST_PER_ANALYSIS_USD_BY_VIEW: dict[str, float] = {
+    "visao_geral": 0.10,  # nunca medida
+    "entre_competencias": 0.10,  # nunca medida
+    "entre_pessoas": 0.12,  # nunca medida
+}
+# Visões que a IA sabe analisar; as outras são ignoradas e contadas, sem chamar a IA.
+VIEWS_WITH_ANALYSIS = (RESULT_ANALYSIS_VIEW_POR_PESSOA, *RESULT_ANALYSIS_CYCLE_VIEWS)
 # A fila do People devolve no máximo 500 pedidos, os mais antigos primeiro, e não filtra: lê-se o máximo e filtra-se
 # aqui. Com mais de 500 pendentes, os pedidos além disso não são vistos nesta execução (`queue_truncated`).
 QUEUE_READ_LIMIT = 500
@@ -82,20 +100,26 @@ class GenerateResultAnalysis:
         analyst: ResultAnalystPort,
         *,
         cost_per_analysis_usd: float = COST_PER_ANALYSIS_USD,
-        views: tuple[str, ...] = (RESULT_ANALYSIS_VIEW_POR_PESSOA,),
+        views: tuple[str, ...] = VIEWS_WITH_ANALYSIS,
+        cost_per_view_usd: dict[str, float] | None = None,
     ) -> None:
         self._people = people
         self._analyst = analyst
         self._cost_per_analysis = cost_per_analysis_usd
-        # Visões que esta instância gera. A padrão (por pessoa) segue como antes e só deixa de listar a Minha
-        # Evolução, que tem passo próprio; a instância da Minha Evolução lista só a visão dela.
+        # Visões que esta instância gera. A padrão (por pessoa e as de ciclo, CICLO) lista tudo menos a Minha Evolução,
+        # que tem passo próprio; a instância da Minha Evolução (EVOL) lista só a visão dela.
         self._views = tuple(views)
-        self._default = self._views == (RESULT_ANALYSIS_VIEW_POR_PESSOA,)
+        self._default = RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO not in self._views
+        self._cost_per_view = dict(COST_PER_ANALYSIS_USD_BY_VIEW if cost_per_view_usd is None else cost_per_view_usd)
 
     def _listavel(self, pedido: PendingResultAnalysis) -> bool:
         if self._default:
             return pedido.view != RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO
         return pedido.view in self._views
+
+    def _cost(self, view: str) -> float:
+        """Custo estimado de uma análise da visão (por pessoa e Minha Evolução: `cost_per_analysis_usd`)."""
+        return self._cost_per_view.get(view, self._cost_per_analysis)
 
     def execute(
         self,
@@ -124,6 +148,8 @@ class GenerateResultAnalysis:
                 if (cycle_id is None or p.cycle_id == cycle_id) and (not pessoas or p.user_id in pessoas)
                 and self._listavel(p)
             ]
+            # Por pessoa primeiro, visões de ciclo depois; dentro de cada grupo, a ordem da fila.
+            do_escopo.sort(key=lambda p: p.view != RESULT_ANALYSIS_VIEW_POR_PESSOA)
             pedidos = do_escopo[: int(limit)]
             listed = tuple(p.key for p in pedidos)
             log_event(logger, "generate_result_analysis.pendentes", total=len(fila), fila_truncada=truncada,
@@ -132,13 +158,14 @@ class GenerateResultAnalysis:
                 log_event(logger, "generate_result_analysis.fila_truncada", logging.WARNING, lidos=len(fila))
             sem_entrada = tuple(p.key for p in pedidos if p.view not in self._views)
             if dry_run:
-                previsto = round((len(listed) - len(sem_entrada)) * self._cost_per_analysis, 2)
+                previsto = round(sum(self._cost(p.view) for p in pedidos if p.view in self._views), 2)
                 fim.update(pendentes=len(fila), listadas=len(listed), ignoradas=len(sem_entrada),
                            custo_previsto_usd=previsto, enfileiramento=enfileiramento.status)
                 return GenerateResultAnalysisResult(len(fila), truncada, listed, skipped=sem_entrada,
                                                     projected_cost_usd=previsto, dry_run=True,
                                                     enqueue=enfileiramento, retry_failed=retry_failed,
-                                                    views=self._views, by_view=_por_visao(pedidos, {}))
+                                                    views=self._views,
+                                                    by_view=_por_visao(pedidos, dict.fromkeys(sem_entrada, "skipped")))
 
             buckets: dict[str, list[str]] = {k: [] for k in _BUCKETS}
             not_reached: list[str] = []
@@ -146,20 +173,22 @@ class GenerateResultAnalysis:
             motivos: dict[str, int] = {}
             calls = 0
             desfecho: dict[str, str] = {}
+            gasto = 0.0
             for pedido in pedidos:
-                if calls * self._cost_per_analysis >= max_cost_usd:
+                if gasto >= max_cost_usd:
                     not_reached.append(pedido.key)
                     desfecho[pedido.key] = "not_reached"
                     continue
                 outcome, pedido_calls, motivo, vencida = self._process(pedido)
                 calls += pedido_calls
+                gasto += pedido_calls * self._cost(pedido.view)
                 buckets[outcome].append(pedido.key)
                 desfecho[pedido.key] = outcome
                 if outcome == "failed":
                     motivos[motivo] = motivos.get(motivo, 0) + 1
                 if vencida:
                     stale.append(pedido.key)
-            cost = round(calls * self._cost_per_analysis, 2)
+            cost = round(gasto, 2)
             if not_reached:
                 log_event(logger, "generate_result_analysis.teto_custo", logging.WARNING, teto_custo_usd=max_cost_usd,
                           custo_estimado_usd=cost, nao_iniciadas=len(not_reached))
@@ -194,7 +223,9 @@ class GenerateResultAnalysis:
                       situacao=ENQUEUE_SKIPPED_NO_CYCLE)
             return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE)
         try:
-            extra = {} if self._default else {"views": self._views}
+            # EVOL: a instância da Minha Evolução pede só a visão dela (`views`). CICLO: a padrão, sem filtro de
+            # pessoas, pede também Visão geral e Entre competências do ciclo (`cycleViews`).
+            extra = {"cycle_views": not pessoas} if self._default else {"views": self._views}
             r = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)),
                                                      retry_failed=retry_failed, **extra)
         except UpstreamError as exc:
@@ -208,7 +239,7 @@ class GenerateResultAnalysis:
                   situacao=r.status, refazer_falhas=retry_failed,
                   enfileiradas=r.enqueued, ja_pendentes=r.already_pending,
                   ja_em_dia=r.already_fresh, nao_elegiveis=r.not_eligible, falhas_mantidas=r.failed_kept,
-                  total=r.total)
+                  total=r.total, visoes_de_ciclo_enfileiradas=r.cycle_views.enqueued if r.cycle_views else None)
         return r
 
     def _process(self, pedido: PendingResultAnalysis) -> tuple[str, int, str, bool]:
@@ -319,7 +350,16 @@ def result_analysis_summary(
         "projected_cost_usd": result.projected_cost_usd,
         "max_cost_usd": max_cost_usd,
         "changed": result.changed,
-        # Visões desta execução e contagens por visão (Minha Evolução tem passo próprio, contrato EVOL).
+        # Visões desta execução e contagens por visão (EVOL e CICLO) e do enfileiramento das visões de ciclo (None =
+        # não pedido ou rota antiga).
         "views": list(result.views),
-        "by_view": {v: dict(c) for v, c in result.by_view.items()},
+        "by_view": {v: dict(c) for v, c in sorted(result.by_view.items())},
+        "cycle_views_enqueue": None if result.enqueue.cycle_views is None else {
+            "enqueued": result.enqueue.cycle_views.enqueued,
+            "already_pending": result.enqueue.cycle_views.already_pending,
+            "already_fresh": result.enqueue.cycle_views.already_fresh,
+            "not_eligible": result.enqueue.cycle_views.not_eligible,
+            "failed_kept": result.enqueue.cycle_views.failed_kept,
+            "total": result.enqueue.cycle_views.total,
+        },
     }

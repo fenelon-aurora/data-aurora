@@ -445,7 +445,7 @@ class PeopleHttpAdapter:
 
     def enqueue_result_analyses(
         self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
-        views: tuple[str, ...] = (),
+        views: tuple[str, ...] = (), cycle_views: bool = False,
     ) -> EnqueueResultAnalysesResult:
         """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
         ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
@@ -458,6 +458,9 @@ class PeopleHttpAdapter:
         # `views` (contrato EVOL.4): só vai quando pedido; as contagens passam a ser as de `byView` dessas visões.
         if views:
             corpo["views"] = list(views)
+        # CICLO: também Visão geral e Entre competências do ciclo; a resposta ganha `cycleViews` com as contagens.
+        if cycle_views:
+            corpo["cycleViews"] = True
         resp = self._request("POST", path, json=corpo)
         if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
             log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,
@@ -467,20 +470,26 @@ class PeopleHttpAdapter:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         body = _json(resp, path)
 
-        def n(chave: str) -> int:
-            if views:
-                por_visao = body.get("byView") if isinstance(body.get("byView"), dict) else {}
-                return sum(
-                    v for c in (por_visao.get(x) for x in views) if isinstance(c, dict)
-                    for v in [c.get(chave)] if isinstance(v, int) and not isinstance(v, bool)
-                )
-            valor = body.get(chave)
-            return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
+        def contagens(origem: dict, visoes: tuple[str, ...] = ()) -> dict[str, int]:
+            def n(chave: str) -> int:
+                if visoes:
+                    # `views` (EVOL.4): as contagens são a soma das de `byView` das visões pedidas.
+                    por_visao = origem.get("byView") if isinstance(origem.get("byView"), dict) else {}
+                    return sum(
+                        v for c in (por_visao.get(x) for x in visoes) if isinstance(c, dict)
+                        for v in [c.get(chave)] if isinstance(v, int) and not isinstance(v, bool)
+                    )
+                valor = origem.get(chave)
+                return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
 
+            return dict(enqueued=n("enqueued"), already_pending=n("alreadyPending"), already_fresh=n("alreadyFresh"),
+                        not_eligible=n("notEligible"), failed_kept=n("failedKept"), total=n("total"))
+
+        ciclo = body.get("cycleViews")
         return EnqueueResultAnalysesResult(
-            ENQUEUE_DONE, enqueued=n("enqueued"), already_pending=n("alreadyPending"),
-            already_fresh=n("alreadyFresh"), not_eligible=n("notEligible"), failed_kept=n("failedKept"),
-            total=n("total"),
+            ENQUEUE_DONE, **contagens(body, tuple(views)),
+            cycle_views=EnqueueResultAnalysesResult(ENQUEUE_DONE, **contagens(ciclo))
+            if isinstance(ciclo, dict) else None,
         )
 
     def list_pending_result_analyses(self, *, limit: int = 50) -> tuple[PendingResultAnalysis, ...]:

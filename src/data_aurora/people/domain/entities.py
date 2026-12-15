@@ -301,6 +301,8 @@ RESULT_ANALYSIS_VIEW_POR_PESSOA = "por_pessoa"
 # Minha Evolução (people-aurora `docs/contrato-resultados-v4.md`, seção EVOL): passo próprio da esteira, depois da
 # análise por pessoa.
 RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO = "minha_evolucao"
+# CICLO: visões de ciclo com entrada no People e análise na IA (contrato Resultados v4, seção CICLO).
+RESULT_ANALYSIS_CYCLE_VIEWS = ("visao_geral", "entre_competencias", "entre_pessoas")
 RESULT_ANALYSIS_STATUSES = ("ready", "failed")
 
 
@@ -353,6 +355,8 @@ class EnqueueResultAnalysesResult:
     not_eligible: int = 0
     failed_kept: int = 0
     total: int = 0
+    # CICLO: contagens do enfileiramento de Visão geral e Entre competências (`cycleViews`), quando pedido.
+    cycle_views: EnqueueResultAnalysesResult | None = None
 
 
 @dataclass(frozen=True)
@@ -387,8 +391,8 @@ class GenerateResultAnalysisResult:
     # Pedido de refazer as análises `failed` (`retryFailed` no enfileiramento); só tem efeito com `enqueue.status`
     # `done`.
     retry_failed: bool = False
-    # Visões que esta execução processa e, por visão, as contagens (`generated`, `failed`, `skipped`, `errors`,
-    # `not_reached`). Só contagens.
+    # Visões que esta execução processa e, por visão, as contagens (`listed`, `generated`, `failed`, `skipped`,
+    # `errors`, `not_reached`). Só contagens (EVOL e CICLO).
     views: tuple[str, ...] = ("por_pessoa",)
     by_view: dict[str, dict[str, int]] = field(default_factory=dict)
 

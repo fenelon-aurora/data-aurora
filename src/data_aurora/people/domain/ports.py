@@ -122,7 +122,7 @@ class ResultAnalysisPeoplePort(Protocol):
 
     def enqueue_result_analyses(
         self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
-        views: tuple[str, ...] = (),
+        views: tuple[str, ...] = (), cycle_views: bool = False,
     ) -> EnqueueResultAnalysesResult: ...
     # `views` (contrato EVOL.4): vazio = só a análise por pessoa, como antes; com valor, as contagens devolvidas são
     # a soma das visões pedidas (`byView`).

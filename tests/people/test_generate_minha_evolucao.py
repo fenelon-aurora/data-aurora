@@ -31,9 +31,9 @@ class FakePeopleComVisoes(FakePeople):
         super().__init__(fila)
         self.visoes: list[tuple[str, ...]] = []
 
-    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False, views=()):
+    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False, views=(), **outros):
         self.visoes.append(tuple(views))
-        return super().enqueue_result_analyses(cycle_id, user_ids=user_ids, retry_failed=retry_failed)
+        return super().enqueue_result_analyses(cycle_id, user_ids=user_ids, retry_failed=retry_failed, **outros)
 
     def save_result_analysis(self, cycle_id, body):
         self.puts.append((cycle_id, body))
