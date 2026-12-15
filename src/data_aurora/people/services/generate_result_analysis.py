@@ -39,6 +39,7 @@ from data_aurora.people.domain.entities import (
     ENQUEUE_SKIPPED_DRY_RUN,
     ENQUEUE_SKIPPED_NO_CYCLE,
     RESULT_ANALYSIS_STATUSES,
+    RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,
     RESULT_ANALYSIS_VIEW_POR_PESSOA,
     EnqueueResultAnalysesResult,
     GenerateResultAnalysisResult,
@@ -55,6 +56,9 @@ DEFAULT_LIMIT = 50
 DEFAULT_MAX_COST_USD = 10.0
 # Estimativa do plano por análise de uma pessoa; nunca medida (ia-aurora `plan-resultados-analise-aurora.md`, I-12).
 COST_PER_ANALYSIS_USD = 0.15
+# Minha Evolução (contrato EVOL), por pessoa: estimativa, **nunca medida**. Entrada menor que a de Por pessoa (sem
+# números nem perfil inteiro), saída proporcional ao número de facetas, até duas tentativas.
+COST_PER_EVOLUTION_USD = 0.20
 # A fila do People devolve no máximo 500 pedidos, os mais antigos primeiro, e não filtra: lê-se o máximo e filtra-se
 # aqui. Com mais de 500 pendentes, os pedidos além disso não são vistos nesta execução (`queue_truncated`).
 QUEUE_READ_LIMIT = 500
@@ -73,10 +77,20 @@ class GenerateResultAnalysis:
         analyst: ResultAnalystPort,
         *,
         cost_per_analysis_usd: float = COST_PER_ANALYSIS_USD,
+        views: tuple[str, ...] = (RESULT_ANALYSIS_VIEW_POR_PESSOA,),
     ) -> None:
         self._people = people
         self._analyst = analyst
         self._cost_per_analysis = cost_per_analysis_usd
+        # Visões que esta instância gera. A padrão (por pessoa) segue como antes e só deixa de listar a Minha
+        # Evolução, que tem passo próprio; a instância da Minha Evolução lista só a visão dela.
+        self._views = tuple(views)
+        self._default = self._views == (RESULT_ANALYSIS_VIEW_POR_PESSOA,)
+
+    def _listavel(self, pedido: PendingResultAnalysis) -> bool:
+        if self._default:
+            return pedido.view != RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO
+        return pedido.view in self._views
 
     def execute(
         self,
@@ -103,6 +117,7 @@ class GenerateResultAnalysis:
             do_escopo = [
                 p for p in fila
                 if (cycle_id is None or p.cycle_id == cycle_id) and (not pessoas or p.user_id in pessoas)
+                and self._listavel(p)
             ]
             pedidos = do_escopo[: int(limit)]
             listed = tuple(p.key for p in pedidos)
@@ -110,27 +125,31 @@ class GenerateResultAnalysis:
                       no_escopo=len(do_escopo), listadas=len(listed), pedidos=listed)
             if truncada:
                 log_event(logger, "generate_result_analysis.fila_truncada", logging.WARNING, lidos=len(fila))
-            sem_entrada = tuple(p.key for p in pedidos if p.view != RESULT_ANALYSIS_VIEW_POR_PESSOA)
+            sem_entrada = tuple(p.key for p in pedidos if p.view not in self._views)
             if dry_run:
                 previsto = round((len(listed) - len(sem_entrada)) * self._cost_per_analysis, 2)
                 fim.update(pendentes=len(fila), listadas=len(listed), ignoradas=len(sem_entrada),
                            custo_previsto_usd=previsto, enfileiramento=enfileiramento.status)
                 return GenerateResultAnalysisResult(len(fila), truncada, listed, skipped=sem_entrada,
                                                     projected_cost_usd=previsto, dry_run=True,
-                                                    enqueue=enfileiramento, retry_failed=retry_failed)
+                                                    enqueue=enfileiramento, retry_failed=retry_failed,
+                                                    views=self._views, by_view=_por_visao(pedidos, {}))
 
             buckets: dict[str, list[str]] = {k: [] for k in _BUCKETS}
             not_reached: list[str] = []
             stale: list[str] = []
             motivos: dict[str, int] = {}
             calls = 0
+            desfecho: dict[str, str] = {}
             for pedido in pedidos:
                 if calls * self._cost_per_analysis >= max_cost_usd:
                     not_reached.append(pedido.key)
+                    desfecho[pedido.key] = "not_reached"
                     continue
                 outcome, pedido_calls, motivo, vencida = self._process(pedido)
                 calls += pedido_calls
                 buckets[outcome].append(pedido.key)
+                desfecho[pedido.key] = outcome
                 if outcome == "failed":
                     motivos[motivo] = motivos.get(motivo, 0) + 1
                 if vencida:
@@ -144,7 +163,7 @@ class GenerateResultAnalysis:
                 ready=tuple(buckets["ready"]), failed=tuple(buckets["failed"]), skipped=tuple(buckets["skipped"]),
                 errors=tuple(buckets["error"]), not_reached=tuple(not_reached), stale=tuple(stale),
                 failure_reasons=motivos, llm_calls=calls, estimated_cost_usd=cost, enqueue=enfileiramento,
-                retry_failed=retry_failed,
+                retry_failed=retry_failed, views=self._views, by_view=_por_visao(pedidos, desfecho),
             )
             fim.update(enfileiramento=enfileiramento.status, enfileiradas=enfileiramento.enqueued,
                        pendentes=len(fila), listadas=len(listed), geradas=len(result.ready),
@@ -170,8 +189,9 @@ class GenerateResultAnalysis:
                       situacao=ENQUEUE_SKIPPED_NO_CYCLE)
             return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE)
         try:
+            extra = {} if self._default else {"views": self._views}
             r = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)),
-                                                     retry_failed=retry_failed)
+                                                     retry_failed=retry_failed, **extra)
         except UpstreamError as exc:
             if exc.status in _AUTH_STATUSES:
                 raise
@@ -189,7 +209,7 @@ class GenerateResultAnalysis:
     def _process(self, pedido: PendingResultAnalysis) -> tuple[str, int, str, bool]:
         """Devolve (resultado, chamadas à IA, motivo da falha gravada, vencida ao gravar)."""
         chave = pedido.key
-        if pedido.view != RESULT_ANALYSIS_VIEW_POR_PESSOA:
+        if pedido.view not in self._views:
             log_event(logger, "generate_result_analysis.pedido", logging.WARNING, pedido=chave, visao=pedido.view,
                       acao="ignorada", motivo="view_not_implemented")
             return "skipped", 0, "", False
@@ -244,6 +264,21 @@ class GenerateResultAnalysis:
         return status, calls, motivo, gravacao.stale
 
 
+_DESFECHOS = {"ready": "generated", "failed": "failed", "skipped": "skipped", "error": "errors",
+              "not_reached": "not_reached"}
+
+
+def _por_visao(pedidos: list[PendingResultAnalysis], desfecho: dict[str, str]) -> dict[str, dict[str, int]]:
+    """Contagens por visão (só números): listadas e, na execução, o desfecho de cada pedido."""
+    saida: dict[str, dict[str, int]] = {}
+    for p in pedidos:
+        c = saida.setdefault(p.view, {"listed": 0, **{v: 0 for v in _DESFECHOS.values()}})
+        c["listed"] += 1
+        if p.key in desfecho:
+            c[_DESFECHOS[desfecho[p.key]]] += 1
+    return saida
+
+
 def result_analysis_summary(
     result: GenerateResultAnalysisResult, cycle_id: str | None, max_cost_usd: float
 ) -> dict:
@@ -279,4 +314,7 @@ def result_analysis_summary(
         "projected_cost_usd": result.projected_cost_usd,
         "max_cost_usd": max_cost_usd,
         "changed": result.changed,
+        # Visões desta execução e contagens por visão (Minha Evolução tem passo próprio, contrato EVOL).
+        "views": list(result.views),
+        "by_view": {v: dict(c) for v, c in result.by_view.items()},
     }

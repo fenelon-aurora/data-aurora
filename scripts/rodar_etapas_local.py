@@ -1,4 +1,4 @@
-"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota → Análise da Aurora.
+"""Roda fora do Airflow: evidência → etapas 1, gestor, 2 e 3 da nota → Análise da Aurora → Minha Evolução.
 
 Para testar em dev, onde não há Airflow. Usa os mesmos casos de uso das DAGs e a mesma configuração por variável
 de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
@@ -16,6 +16,11 @@ do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restr
 vale para esse passo: com ele, é preciso passar `--passos analise`.
 `--refazer-falhas` (só com `--passos analise` e `--executar`) reenfileira também as análises que falharam.
 Desse passo saem só contagens e custo estimado (US$ 0,15 por pessoa, nunca medido).
+
+O passo `evolucao` gera a leitura da Minha Evolução (CA-4 e GE-6), logo depois da análise por pessoa e na mesma
+geração do encerramento da coleta (nunca na liberação). Mesmas regras do passo `analise`: com `--executar` enfileira a
+visão `minha_evolucao` do ciclo e gera a fila; `--user-ids` e `--refazer-falhas` valem para `analise` e `evolucao`
+(sozinhos ou juntos). Custo estimado: US$ 0,20 por pessoa, nunca medido.
 """
 from __future__ import annotations
 
@@ -26,7 +31,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
+PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise", "evolucao")
+# Passos que filtram por pessoa e reabrem falhas (análise da Aurora e Minha Evolução).
+PASSOS_DE_ANALISE = frozenset({"analise", "evolucao"})
 
 
 def main() -> int:
@@ -52,12 +59,13 @@ def main() -> int:
         return 2
 
     user_ids = [x.strip() for x in args.user_ids.split(",") if x.strip()]
-    if user_ids and pedidos != ["analise"]:
+    so_analise = bool(pedidos) and set(pedidos) <= PASSOS_DE_ANALISE
+    if user_ids and not so_analise:
         # Os outros passos não filtram por pessoa: rodariam no ciclo inteiro.
         print("Recusado: --user-ids só vale para o passo analise. Use --passos analise.")
         return 2
 
-    if args.refazer_falhas and (pedidos != ["analise"] or not args.executar):
+    if args.refazer_falhas and (not so_analise or not args.executar):
         # Refazer falhas é do enfileiramento da análise, que só acontece com --executar.
         print("Recusado: --refazer-falhas só vale com --passos analise e --executar.")
         return 2
@@ -87,11 +95,11 @@ def main() -> int:
                       "listed": list(r.listed), "created": list(r.created), "replaced": list(r.replaced),
                       "unchanged": list(r.unchanged), "conflicts": list(r.conflicts), "skipped": list(r.skipped),
                       "errors": list(r.errors), "dry_run": r.dry_run}
-        elif passo == "analise":
+        elif passo in PASSOS_DE_ANALISE:
             # Só contagens: nada de texto de análise, de entrada, nome ou e-mail.
+            caso = container.generate_result_analysis if passo == "analise" else container.generate_minha_evolucao
             resumo = result_analysis_summary(
-                container.generate_result_analysis.execute(**comum, user_ids=user_ids,
-                                                           retry_failed=args.refazer_falhas),
+                caso.execute(**comum, user_ids=user_ids, retry_failed=args.refazer_falhas),
                 args.cycle_id, teto)
         elif passo == "ler_gestor":
             resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)

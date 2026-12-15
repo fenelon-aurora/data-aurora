@@ -298,6 +298,9 @@ class GenerateManagerReadingResult:
 
 
 RESULT_ANALYSIS_VIEW_POR_PESSOA = "por_pessoa"
+# Minha Evolução (people-aurora `docs/contrato-resultados-v4.md`, seção EVOL): passo próprio da esteira, depois da
+# análise por pessoa.
+RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO = "minha_evolucao"
 RESULT_ANALYSIS_STATUSES = ("ready", "failed")
 
 
@@ -384,6 +387,10 @@ class GenerateResultAnalysisResult:
     # Pedido de refazer as análises `failed` (`retryFailed` no enfileiramento); só tem efeito com `enqueue.status`
     # `done`.
     retry_failed: bool = False
+    # Visões que esta execução processa e, por visão, as contagens (`generated`, `failed`, `skipped`, `errors`,
+    # `not_reached`). Só contagens.
+    views: tuple[str, ...] = ("por_pessoa",)
+    by_view: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def processed(self) -> tuple[str, ...]:

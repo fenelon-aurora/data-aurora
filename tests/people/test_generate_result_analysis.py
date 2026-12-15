@@ -474,6 +474,7 @@ def _rodar(monkeypatch, capsys, *argv: str, ambiente: str = "dev", lambda_nome: 
     falso = outros or SimpleNamespace(generate_facet_evidence=outro, generate_manager_reading=outro,
                                       generate_facet_rubric_score=outro)
     falso.generate_result_analysis = caso
+    falso.generate_minha_evolucao = caso  # Minha Evolução: mesmo caso de uso, outra instância (passo `evolucao`)
     monkeypatch.setattr(container_mod, "build_container", lambda: falso)
     monkeypatch.setenv("DATA_ENVIRONMENT", ambiente)
     if lambda_nome:
@@ -486,7 +487,7 @@ def _rodar(monkeypatch, capsys, *argv: str, ambiente: str = "dev", lambda_nome: 
 
 
 def test_script_passo_analise_e_o_ultimo_e_so_conta_por_padrao(monkeypatch, capsys):
-    assert _script().PASSOS == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
+    assert _script().PASSOS == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise", "evolucao")
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise",
                                  "--user-ids", "u1, u2,", "--limite", "5")
     assert codigo == 0
@@ -543,12 +544,15 @@ def test_script_execucao_completa_do_ciclo_termina_na_analise_com_o_teto_que_sob
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--executar", "--teto-custo-usd", "2",
                                  outros=outros)
     assert codigo == 0 and ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3"]
-    # A análise roda por último, no mesmo ciclo, sem filtro de pessoas, com o que sobrou do teto (2 - 3 x 0,5).
-    assert caso.chamadas == [{"cycle_id": "c1", "limit": 20, "max_cost_usd": 0.5, "dry_run": False, "user_ids": [],
-                              "retry_failed": False}]
+    # A análise roda depois das etapas, no mesmo ciclo, sem filtro de pessoas, com o que sobrou do teto (2 - 3 x 0,5);
+    # a Minha Evolução vem por último, com o que sobrou depois da análise (0,5 - 0,3).
+    assert caso.chamadas[0] == {"cycle_id": "c1", "limit": 20, "max_cost_usd": 0.5, "dry_run": False, "user_ids": [],
+                                "retry_failed": False}
+    assert len(caso.chamadas) == 2 and caso.chamadas[1]["max_cost_usd"] == pytest.approx(0.2)
     linhas = [json.loads(linha) for linha in saida.strip().splitlines()]
-    assert [x.get("passo") for x in linhas[:-1]][-1] == "analise" and linhas[-1]["custo_estimado_usd"] == 1.8
-    assert linhas[-2]["enqueue_status"] == "done" and linhas[-2]["enqueued"] == 2
+    assert [x.get("passo") for x in linhas[:-1]][-2:] == ["analise", "evolucao"]
+    assert linhas[-1]["custo_estimado_usd"] == pytest.approx(2.1)
+    assert linhas[-3]["enqueue_status"] == "done" and linhas[-3]["enqueued"] == 2
 
 
 def test_script_recusa_user_ids_com_outros_passos_e_executar_sem_lambda(monkeypatch, capsys):

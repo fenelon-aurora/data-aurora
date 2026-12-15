@@ -437,7 +437,8 @@ class PeopleHttpAdapter:
         return SaveManagerReadingResult(action, rows=int(result.get("rows") or 0))
 
     def enqueue_result_analyses(
-        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
+        views: tuple[str, ...] = (),
     ) -> EnqueueResultAnalysesResult:
         """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
         ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
@@ -447,6 +448,9 @@ class PeopleHttpAdapter:
         corpo: dict = {"userIds": list(user_ids)} if user_ids else {}
         if retry_failed:
             corpo["retryFailed"] = True
+        # `views` (contrato EVOL.4): só vai quando pedido; as contagens passam a ser as de `byView` dessas visões.
+        if views:
+            corpo["views"] = list(views)
         resp = self._request("POST", path, json=corpo)
         if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
             log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,
@@ -457,6 +461,12 @@ class PeopleHttpAdapter:
         body = _json(resp, path)
 
         def n(chave: str) -> int:
+            if views:
+                por_visao = body.get("byView") if isinstance(body.get("byView"), dict) else {}
+                return sum(
+                    v for c in (por_visao.get(x) for x in views) if isinstance(c, dict)
+                    for v in [c.get(chave)] if isinstance(v, int) and not isinstance(v, bool)
+                )
             valor = body.get(chave)
             return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
 

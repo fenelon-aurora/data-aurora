@@ -121,8 +121,11 @@ class ResultAnalysisPeoplePort(Protocol):
     por ciclo nem por pessoa. A entrada usa `FacetEvidenceInput` (corpo opaco; `reason` quando não é elegível)."""
 
     def enqueue_result_analyses(
-        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
+        views: tuple[str, ...] = (),
     ) -> EnqueueResultAnalysesResult: ...
+    # `views` (contrato EVOL.4): vazio = só a análise por pessoa, como antes; com valor, as contagens devolvidas são
+    # a soma das visões pedidas (`byView`).
 
     def list_pending_result_analyses(self, *, limit: int = 50) -> tuple[PendingResultAnalysis, ...]: ...
 
