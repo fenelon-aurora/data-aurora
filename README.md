@@ -45,13 +45,55 @@ Regras (as do `ia-aurora/.cursor/rules/02-ia-hexagonal-architecture.mdc`):
 | DAG | Agenda | Situação |
 |---|---|---|
 | `data_aurora_healthcheck` | manual | Confere pacote, configuração e `GET /health` do People |
-| `people_close_expired_collections` | 1x por dia, 00:05 de Brasília (`5 3 * * *` UTC). Todo prazo termina às 23:59:59 de Brasília, então só vence algo à meia-noite; retentativa a cada 10 min | Chama `POST /internal/cycles/close-expired-collections` do People (fase 3 de `people-aurora/docs/plan-prazo-encerramento-ciclo.md`). Erro de configuração falha na hora, sem retentativa |
+| `people_close_expired_collections` | 1x por dia, 00:05 de Brasília (`5 3 * * *` UTC). Todo prazo termina às 23:59:59 de Brasília, então só vence algo à meia-noite; retentativa a cada 10 min | Chama `POST /internal/cycles/close-expired-collections` do People (fase 3 de `people-aurora/docs/plan-prazo-encerramento-ciclo.md`). Erro de configuração falha na hora, sem retentativa. Depois (`all_done`): `ciclos_para_gerar` (os ciclos encerrados agora + os encerrados à mão nos últimos `dias_varredura` dias, padrão 7, por `GET /internal/cycles/collection-closed`) → `disparar_geracao` (uma execução de `people_generate_cycle_results` por ciclo; nada em `dry_run`). Ver "Esteira de geração" |
+| `people_generate_cycle_results` | disparada pelo encerramento (acima) ou à mão com `cycle_id`; nasce pausada; 1 retentativa por passo em 10 min | **Esteira de geração de um ciclo**: uma tarefa por passo de `data_aurora.esteira.PASSOS`, na ordem, e `resumo` no fim. Parâmetros `cycle_id` (obrigatório), `dry_run`, `limite` (por passo, padrão 100), `teto_custo_usd` (da execução inteira, padrão 20, repartido entre os passos). Ver "Esteira de geração" |
 | `people_send_deadline_reminders` | 1x por dia, 09:00 de Brasília (`0 12 * * *` UTC); 1 retentativa em 10 min | Chama `POST /internal/cycles/send-deadline-reminders` do People: lembrete (e-mails E-08/E-09) a quem não concluiu a conversa, nos ciclos em coleta cujo prazo cai daqui a até 3 dias de calendário (param `days_before`). Um envio por prazo, marcado no log do ciclo; prorrogar gera novo lembrete. `dry_run` só lista |
-| `people_generate_facet_evidence` | 1x por dia, 00:35 de Brasília (`35 3 * * *` UTC), 30 min depois do encerramento; nasce pausada | Evidência por faceta (F6 de `ia-aurora/docs/plan-evidencias-por-faceta-dag.md`, contrato `ia-aurora/docs/contracts/facet-evidence-internal.md`): versão na IA → pendentes no People → por conversa, entrada → IA → `PUT`. Parâmetros `cycle_id`, `dry_run`, `limite` (1–500, padrão 50). Erro numa conversa não para as outras; para a execução: versão da IA mudou no meio (409), chave recusada (401/403) ou todas as conversas falharam. Publica o Dataset `aurora://people/facet_evidence` |
-| `people_generate_facet_rubric_stages` | Dataset `aurora://people/facet_rubric_score` (depois de cada execução bem-sucedida da etapa 1, `people_generate_facet_rubric_score`); nasce pausada; 1 retentativa em 10 min | Nota da faceta em três etapas (Fase 4 de `ia-aurora/docs/plan-nota-tres-etapas.md`, contrato `ia-aurora/docs/contracts/facet-rubric-score-stages.md`): `ler_gestor` (pendentes `GET /internal/manager-readings/pending` → entrada → IA `ia.manager.reading` → `PUT .../manager-reading`) → `etapa_2` → `etapa_3` (rotas do avaliador com `stage`; 409 `not_eligible` na entrada = nada a fazer). Parâmetros `cycle_id`, `dry_run` (só lista e conta), `limite` (por passo), `teto_custo_usd` (da execução inteira: cada passo recebe o que sobrou). Publica `aurora://people/facet_rubric_stages`. Último passo `analise` (Análise da Aurora por pessoa, regra `all_done`: roda mesmo com passo anterior sem trabalho ou em falha; enfileira só com `cycle_id`). E-mail de sucesso só no fim, com os quatro passos |
-| `people_generate_result_analysis` | manual (reexecução); nasce pausada; 1 retentativa em 10 min | Análise da Aurora por pessoa (D-05 de `docs/plan-resultados-v4.md`, contrato `people-aurora/docs/contrato-resultados-v4.md` §3.3 a §3.5). Notas e análises são geradas em segundo plano quando a coleta do ciclo fecha (que é também a liberação dos resultados): a rotina é o passo `analise` no fim de `people_generate_facet_rubric_stages`; esta DAG é para rodar de novo à mão. Com `cycle_id`: `POST /internal/cycles/:id/result-analyses/enqueue` (enfileira as análises ausentes ou vencidas; 404/405/501 = rota ainda não publicada, segue com a fila) → fila `GET /internal/result-analyses/pending` → por pedido, entrada → IA (`ia.result.analysis` pela Lambda de `IA_RUBRIC_SCORE_LAMBDA`, ou HTTP) → `PUT` (`ready` ou `failed`). Sem `cycle_id` ou em `dry_run` não enfileira: só o que já está na fila. Parâmetros `cycle_id`, `user_ids`, `retry_failed` (reenfileira também as que falharam), `dry_run`, `limite`, `teto_custo_usd` (US$ 0,15 por pessoa, estimativa não medida). A fila não filtra: ciclo e pessoas são filtrados na esteira. Fora do Airflow: passo `analise` de `scripts/rodar_etapas_local.py` |
+| `people_generate_facet_evidence` | 1x por dia, 00:35 de Brasília (`35 3 * * *` UTC), 30 min depois do encerramento; nasce pausada | Evidência por faceta (F6 de `ia-aurora/docs/plan-evidencias-por-faceta-dag.md`, contrato `ia-aurora/docs/contracts/facet-evidence-internal.md`): versão na IA → pendentes no People → por conversa, entrada → IA → `PUT`. Parâmetros `cycle_id`, `dry_run`, `limite` (1–500, padrão 50). Erro numa conversa não para as outras; para a execução: versão da IA mudou no meio (409), chave recusada (401/403) ou todas as conversas falharam. Publica o Dataset `aurora://people/facet_evidence`. **Só manual** (reexecução) desde a frente ESTEIRA: a rotina é o passo `evidencia` da esteira de geração |
+| `people_generate_facet_rubric_score` | manual (reexecução); nasce pausada | Etapa 1 da nota. Até a frente ESTEIRA era agendada pelo Dataset da evidência; a rotina agora é o passo `etapa_1` da esteira de geração |
+| `people_generate_facet_rubric_stages` | manual (reexecução; o código já era `schedule=None`); nasce pausada; 1 retentativa em 10 min | Nota da faceta em três etapas (Fase 4 de `ia-aurora/docs/plan-nota-tres-etapas.md`, contrato `ia-aurora/docs/contracts/facet-rubric-score-stages.md`): `ler_gestor` (pendentes `GET /internal/manager-readings/pending` → entrada → IA `ia.manager.reading` → `PUT .../manager-reading`) → `etapa_2` → `etapa_3` (rotas do avaliador com `stage`; 409 `not_eligible` na entrada = nada a fazer). Parâmetros `cycle_id`, `dry_run` (só lista e conta), `limite` (por passo), `teto_custo_usd` (da execução inteira: cada passo recebe o que sobrou). Publica `aurora://people/facet_rubric_stages`. Último passo `analise` (Análise da Aurora por pessoa, regra `all_done`: roda mesmo com passo anterior sem trabalho ou em falha; enfileira só com `cycle_id`). E-mail de sucesso só no fim, com os quatro passos |
+| `people_generate_result_analysis` | manual (reexecução); nasce pausada; 1 retentativa em 10 min | Análise da Aurora por pessoa (D-05 de `docs/plan-resultados-v4.md`, contrato `people-aurora/docs/contrato-resultados-v4.md` §3.3 a §3.5). Notas e análises são geradas em segundo plano quando a coleta do ciclo fecha (que é também a liberação dos resultados): a rotina é o passo `analise` da esteira `people_generate_cycle_results`; esta DAG é para rodar de novo à mão. Com `cycle_id`: `POST /internal/cycles/:id/result-analyses/enqueue` (enfileira as análises ausentes ou vencidas; 404/405/501 = rota ainda não publicada, segue com a fila) → fila `GET /internal/result-analyses/pending` → por pedido, entrada → IA (`ia.result.analysis` pela Lambda de `IA_RUBRIC_SCORE_LAMBDA`, ou HTTP) → `PUT` (`ready` ou `failed`). Sem `cycle_id` ou em `dry_run` não enfileira: só o que já está na fila. Parâmetros `cycle_id`, `user_ids`, `retry_failed` (reenfileira também as que falharam), `dry_run`, `limite`, `teto_custo_usd` (US$ 0,30 por pessoa, estimativa medida por consumo em dev, preço não conferido). A fila não filtra: ciclo e pessoas são filtrados na esteira. Fora do Airflow: passo `analise` de `scripts/rodar_etapas_local.py` |
 
 Toda DAG: `catchup=False`, `max_active_runs=1`, tag `data-aurora`.
+
+## Esteira de geração (encerramento da coleta → notas → textos)
+
+O encerramento da coleta do ciclo é o **momento único de geração** (`docs/plan-resultados-v4.md` §9, Q1/Q2/Q10):
+ninguém precisa abrir tela. A coleta fecha pelo agendador (prazo vencido) ou pelo RH na tela.
+
+```
+people_close_expired_collections (00:05)
+  encerrar ──► ciclos_para_gerar ──► disparar_geracao ──(TriggerDagRunOperator, conf={"cycle_id"})──►
+  people_generate_cycle_results (uma execução por ciclo, max_active_runs=1)
+  evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → analise → resumo
+```
+
+- `ciclos_para_gerar` junta os ciclos que `encerrar` acabou de encerrar e os encerrados à mão pelo RH nos últimos
+  `dias_varredura` dias (`GET /internal/cycles/collection-closed?closed_since=`, people-aurora
+  `docs/contrato-resultados-v4.md`, subseção ESTEIRA; rota ainda não publicada = segue só com os de hoje). Um ciclo
+  encerrado à mão é gerado na varredura do dia seguinte. Repetir um ciclo já gerado só custa leitura.
+- **Por que `TriggerDagRunOperator`:** é nativo no Airflow 2.8 e leva `conf` (o `cycle_id`) para a execução
+  disparada. O Dataset não leva parâmetros nesta versão (o mesmo motivo que já deixava a DAG das etapas manual) e
+  agendar a esteira para "todos os ciclos" não deixa a análise enfileirar (precisa do ciclo).
+- **Lista única de passos:** `src/data_aurora/esteira.py`, `PASSOS`. O script local e a DAG leem a mesma lista; a
+  DAG cria uma tarefa por passo. Acrescentar um passo = **uma linha** em `PASSOS`:
+  `Passo("nome", executar, depende_de=("passo_anterior",), peso=1)`, com `executar(container, ctx) -> dict` (resumo
+  só com contagens e custo, no formato dos outros passos) no módulo da sua frente.
+- **Ordem final prevista:** `evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard → (hard skill por
+  pessoa, dentro do avaliador) → analise (por_pessoa, visões do ciclo) → minha_evolucao`. `referencia_hard` e
+  `minha_evolucao` entram nos lugares marcados em `PASSOS`; as visões do ciclo entram no passo `analise`.
+- **Regras:** todas as tarefas com `all_done` (passo sem trabalho ou em falha não impede os seguintes); passo cuja
+  dependência falhou ou foi pulada é pulado (`skipped`); teto de custo da execução inteira repartido pelo `peso` entre
+  o passo e os seguintes (o que um passo não gasta passa adiante; peso 0 = sem teto próprio, caso da evidência);
+  `dry_run` só conta; idempotente (cada passo pergunta ao People os próprios pendentes). `resumo` escreve uma linha
+  por passo (situação, pendentes, gerados, pulados, falhas, chamadas, custo estimado, tokens informados pela IA),
+  manda o e-mail de sucesso e falha se algum passo falhou.
+- **Consumo (D-07):** o adaptador da IA vem envolvido por `shared/consumo_ia.MedidorConsumoIA`, que soma o `consumo`
+  das respostas (leitura do gestor e avaliador de rubrica informam `tentativas`, `tokensEntrada`, `tokensSaida`). A
+  extração de evidência e a Análise da Aurora não devolvem consumo: o custo delas no resumo é a estimativa por
+  chamada (`fonte_custo`). A análise custa US$ 0,30 por pessoa (estimativa medida por consumo em dev em 15/12/2026,
+  preço não conferido).
+- **À mão, fora do Airflow:** `scripts/rodar_etapas_local.py --cycle-id <id>` roda a mesma lista (só conta sem
+  `--executar`), com o resumo final único na última linha.
 
 ## Logs
 

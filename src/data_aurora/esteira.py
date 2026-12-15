@@ -1,0 +1,281 @@
+"""Esteira de geração de um ciclo: a lista única de passos, rodada depois do encerramento da coleta.
+
+O encerramento da coleta do ciclo é o momento único de geração (`docs/plan-resultados-v4.md` §9, Q1/Q2/Q10). Esta
+lista é a única fonte da ordem: o script local (`scripts/rodar_etapas_local.py`) e a DAG orquestradora
+(`dags/people_generate_cycle_results.py`) rodam os passos de `PASSOS`, nesta ordem, para **um** ciclo.
+
+**Acrescentar um passo = uma linha em `PASSOS`** (`Passo(nome, executar, depende_de, peso)`); o script e a DAG o
+pegam sem outra mudança. `executar(container, ctx)` chama o caso de uso e devolve o resumo do passo (dicionário com
+`pending_total`, listas ou contagens de `created`/`generated`/`skipped`/`errors`..., `llm_calls`,
+`estimated_cost_usd`; só ids, contagens, códigos e custo). Escreva a função no módulo da sua frente e importe-a aqui.
+
+Regras da execução (iguais no script e na DAG):
+
+- **Ordem e dependência.** Os passos rodam na ordem da lista. Um passo cuja dependência falhou ou foi pulada é pulado
+  (`dependencia_falhou`); os outros rodam. Passo sem nada a fazer (`sem_trabalho`) nunca impede os seguintes.
+- **Teto de custo da execução inteira**, repartido por `peso`: cada passo recebe a sua parte do que sobrou, entre ele e
+  os passos que ainda vão rodar (o que um passo não gasta passa para os seguintes). Peso 0 = passo sem teto próprio
+  (a extração de evidência é limitada só pelo número de conversas).
+- **Idempotente.** Cada passo pergunta ao People os próprios pendentes (o que mudou desde a última geração); rodar duas
+  vezes para o mesmo ciclo não refaz nem paga de novo o que está atual.
+- **Modo contagem** (`dry_run`): todos os passos só listam e contam, sem chamar o modelo nem escrever.
+- **Consumo** (D-07): quando o adaptador da IA vem envolvido pelo medidor (`container.consumo_ia`), o resumo de cada
+  passo traz os tokens que a IA informou nas respostas (`consumo_ia`).
+
+Nada aqui importa Airflow.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from data_aurora.people.services.facet_rubric_stages import (
+    budget_exhausted_summary,
+    count_of,
+    manager_reading_summary,
+    stage_summary,
+)
+from data_aurora.people.services.generate_result_analysis import result_analysis_summary
+
+# Situação de cada passo no resumo final.
+OK = "ok"
+SEM_TRABALHO = "sem_trabalho"
+TETO = "teto_de_custo"
+FALHOU = "falhou"
+PULADO = "pulado"
+# Situações que pulam os passos que dependem deste.
+BLOQUEIAM = (FALHOU, PULADO)
+
+
+@dataclass(frozen=True)
+class ContextoPasso:
+    """Parâmetros de um passo. `user_ids` e `retry_failed` só valem para a análise (script local)."""
+
+    cycle_id: str
+    limit: int
+    max_cost_usd: float
+    dry_run: bool
+    user_ids: tuple[str, ...] = ()
+    retry_failed: bool = False
+
+
+@dataclass(frozen=True)
+class Passo:
+    nome: str
+    executar: Callable[[Any, ContextoPasso], dict]
+    depende_de: tuple[str, ...] = ()
+    peso: float = 1.0
+
+
+# --- passos ------------------------------------------------------------------------------------------------------
+
+
+def _evidencia(container: Any, ctx: ContextoPasso) -> dict:
+    # A extração não tem teto de custo próprio; o limite de conversas é o que segura o gasto.
+    r = container.generate_facet_evidence.execute(cycle_id=ctx.cycle_id, limit=ctx.limit, dry_run=ctx.dry_run)
+    return {"step": "facet_evidence", "cycle_id": ctx.cycle_id, "extraction_version": r.extraction_version,
+            "pending_total": r.pending_total, "listed": list(r.listed), "created": list(r.created),
+            "replaced": list(r.replaced), "unchanged": list(r.unchanged), "conflicts": list(r.conflicts),
+            "skipped": list(r.skipped), "errors": list(r.errors), "dry_run": r.dry_run, "changed": r.changed}
+
+
+def _etapa(stage: int) -> Callable[[Any, ContextoPasso], dict]:
+    def executar(container: Any, ctx: ContextoPasso) -> dict:
+        r = container.generate_facet_rubric_score.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                           max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run,
+                                                           stage=stage)
+        return stage_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+    return executar
+
+
+def _ler_gestor(container: Any, ctx: ContextoPasso) -> dict:
+    r = container.generate_manager_reading.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                   max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
+    return manager_reading_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
+def _analise(container: Any, ctx: ContextoPasso) -> dict:
+    r = container.generate_result_analysis.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                   max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run,
+                                                   user_ids=list(ctx.user_ids), retry_failed=ctx.retry_failed)
+    return result_analysis_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
+# Ordem final prevista (README, "Esteira de geração"): evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
+# referencia_hard → (hard skill por pessoa, dentro do avaliador) → analise (por_pessoa, visões do ciclo) →
+# minha_evolucao. Os passos das outras frentes entram aqui, uma linha cada, no lugar marcado.
+PASSOS: tuple[Passo, ...] = (
+    Passo("evidencia", _evidencia, peso=0),
+    Passo("etapa_1", _etapa(1), depende_de=("evidencia",)),
+    Passo("ler_gestor", _ler_gestor),
+    Passo("etapa_2", _etapa(2), depende_de=("etapa_1", "ler_gestor")),
+    Passo("etapa_3", _etapa(3), depende_de=("etapa_2",)),
+    # frente HARD: Passo("referencia_hard", ..., depende_de=(...)),
+    # A nota já gravada (a da etapa 1 basta) é entrada válida: a análise roda mesmo com etapa anterior em falha.
+    Passo("analise", _analise),
+    # frente EVOL: Passo("minha_evolucao", ..., depende_de=("analise",)),
+)
+NOMES: tuple[str, ...] = tuple(p.nome for p in PASSOS)
+
+
+def passo(nome: str) -> Passo:
+    for p in PASSOS:
+        if p.nome == nome:
+            return p
+    raise KeyError(nome)
+
+
+# --- regras da execução (puras) ----------------------------------------------------------------------------------
+
+
+def teto_do_passo(teto_execucao: float, gasto: float, atual: Passo, seguintes: Iterable[Passo]) -> float:
+    """Parte do teto que cabe a `atual`: o que sobrou, repartido por peso entre ele e os passos que ainda vão rodar."""
+    restante = max(0.0, float(teto_execucao) - float(gasto))
+    if atual.peso <= 0:
+        return round(restante, 2)
+    pesos = atual.peso + sum(p.peso for p in seguintes if p.peso > 0)
+    return round(restante * atual.peso / pesos, 2)
+
+
+def motivo_para_pular(atual: Passo, situacoes: Mapping[str, str]) -> str | None:
+    """Dependência que falhou ou foi pulada nesta execução. Dependência fora da execução não conta."""
+    for dep in atual.depende_de:
+        if situacoes.get(dep) in BLOQUEIAM:
+            return f"dependencia_{situacoes[dep]}:{dep}"
+    return None
+
+
+def situacao_do_resumo(resumo: Mapping[str, Any]) -> str:
+    if resumo.get("budget_exhausted") or count_of(resumo.get("not_reached")):
+        return TETO
+    feito = sum(count_of(resumo.get(k)) for k in ("listed", "created", "replaced", "merged", "generated", "failed",
+                                                  "errors", "skipped", "conflicts"))
+    if not resumo.get("pending_total") and not feito:
+        return SEM_TRABALHO
+    return OK
+
+
+def resumo_padrao(nome: str, resumo: Mapping[str, Any] | None, situacao: str | None = None,
+                  motivo: str | None = None) -> dict:
+    """Linha do resumo final: a mesma forma para todo passo (só contagens, custo e consumo)."""
+    resumo = resumo or {}
+    consumo = resumo.get("consumo_ia") if isinstance(resumo.get("consumo_ia"), dict) else None
+    chamadas = int(resumo.get("llm_calls") or 0)
+    if "estimated_cost_usd" not in resumo:
+        fonte = "sem_estimativa"
+    elif consumo and consumo.get("informado"):
+        fonte = "tentativas_informadas_pela_ia"
+    else:
+        fonte = "estimativa_por_chamada"
+    linha = {
+        "passo": nome,
+        "situacao": situacao or situacao_do_resumo(resumo),
+        "pendentes": int(resumo.get("pending_total") or 0),
+        "gerados": sum(count_of(resumo.get(k)) for k in ("created", "replaced", "merged", "generated")),
+        "sem_mudanca": count_of(resumo.get("unchanged")),
+        "pulados": sum(count_of(resumo.get(k)) for k in ("skipped", "not_reached", "conflicts")),
+        "falhas": sum(count_of(resumo.get(k)) for k in ("errors", "failed")),
+        "chamadas_llm": chamadas,
+        "custo_estimado_usd": round(float(resumo.get("estimated_cost_usd") or 0.0), 4),
+        "fonte_custo": fonte,
+        "tokens_entrada": consumo.get("tokens_entrada") if consumo and consumo.get("informado") else None,
+        "tokens_saida": consumo.get("tokens_saida") if consumo and consumo.get("informado") else None,
+    }
+    if motivo:
+        linha["motivo"] = motivo
+    return linha
+
+
+def resumo_da_execucao(linhas: Sequence[Mapping[str, Any]], *, cycle_id: str, dry_run: bool,
+                       teto_custo_usd: float) -> dict:
+    """Resumo único da execução: uma linha por passo e o total."""
+    tokens_in = [ln["tokens_entrada"] for ln in linhas if ln.get("tokens_entrada") is not None]
+    tokens_out = [ln["tokens_saida"] for ln in linhas if ln.get("tokens_saida") is not None]
+    total = {
+        "pendentes": sum(int(ln.get("pendentes") or 0) for ln in linhas),
+        "gerados": sum(int(ln.get("gerados") or 0) for ln in linhas),
+        "pulados": sum(int(ln.get("pulados") or 0) for ln in linhas),
+        "falhas": sum(int(ln.get("falhas") or 0) for ln in linhas),
+        "chamadas_llm": sum(int(ln.get("chamadas_llm") or 0) for ln in linhas),
+        "custo_estimado_usd": round(sum(float(ln.get("custo_estimado_usd") or 0.0) for ln in linhas), 4),
+        # Só a soma do que a IA informou; passos sem consumo informado ficam de fora (ver `fonte_custo`).
+        "tokens_entrada_informados": sum(tokens_in) if tokens_in else None,
+        "tokens_saida_informados": sum(tokens_out) if tokens_out else None,
+        "passos_com_falha": [ln["passo"] for ln in linhas if ln.get("situacao") == FALHOU],
+        "passos_pulados": [ln["passo"] for ln in linhas if ln.get("situacao") == PULADO],
+    }
+    return {"cycle_id": cycle_id, "dry_run": dry_run, "teto_custo_usd": teto_custo_usd,
+            "passos": [dict(ln) for ln in linhas], "total": total}
+
+
+# --- execução ----------------------------------------------------------------------------------------------------
+
+
+def executar_passo(container: Any, atual: Passo, ctx: ContextoPasso) -> dict:
+    """Roda um passo e devolve o resumo dele, com o consumo informado pela IA. Exceção do caso de uso sobe."""
+    medidor = getattr(container, "consumo_ia", None)
+    if medidor is None:
+        return atual.executar(container, ctx)
+    with medidor.medir() as consumo:
+        resumo = atual.executar(container, ctx)
+    resumo["consumo_ia"] = consumo.json()
+    return resumo
+
+
+def preparar_passo(atual: Passo, base: ContextoPasso, gasto: float, seguintes: Iterable[Passo],
+                   situacoes: Mapping[str, str]) -> tuple[ContextoPasso | None, dict | None, str | None]:
+    """Decide se o passo roda.
+
+    Devolve (contexto com o teto do passo, None, None) quando roda; (None, resumo de teto atingido, None) quando o teto
+    da execução acabou; (None, None, motivo) quando uma dependência falhou ou foi pulada."""
+    motivo = motivo_para_pular(atual, situacoes)
+    if motivo:
+        return None, None, motivo
+    teto = teto_do_passo(base.max_cost_usd, gasto, atual, seguintes)
+    if teto <= 0 and atual.peso > 0 and not base.dry_run:
+        return None, budget_exhausted_summary(atual.nome, base.cycle_id, base.dry_run, base.max_cost_usd), None
+    # Em dry_run nada é gasto; os casos de uso exigem teto > 0.
+    return replace(base, max_cost_usd=max(teto, 0.01)), None, None
+
+
+def situacao_da_tarefa(estado: str | None, resumo: object) -> str:
+    """Situação de um passo a partir do estado da tarefa no Airflow e do resumo que ela deixou (XCom)."""
+    if estado in ("failed", "upstream_failed"):
+        return FALHOU
+    if estado != "success" or not isinstance(resumo, dict):
+        return PULADO
+    return situacao_do_resumo(resumo)
+
+
+def rodar_esteira(container: Any, base: ContextoPasso, nomes: Iterable[str] | None = None,
+                  ao_terminar_passo: Callable[[str, dict | None, dict], None] | None = None) -> dict:
+    """Roda os passos pedidos (todos, por padrão) na ordem de `PASSOS`, para um ciclo. Usado pelo script local.
+
+    Um passo que levanta exceção vira `falhou` e a execução segue com os que não dependem dele.
+    `ao_terminar_passo(nome, resumo_bruto, linha)` recebe cada passo (o script imprime)."""
+    pedidos = set(nomes) if nomes is not None else set(NOMES)
+    selecionados = [p for p in PASSOS if p.nome in pedidos]
+    situacoes: dict[str, str] = {}
+    linhas: list[dict] = []
+    gasto = 0.0
+    for i, atual in enumerate(selecionados):
+        ctx, resumo, motivo = preparar_passo(atual, base, gasto, selecionados[i + 1:], situacoes)
+        if motivo:
+            linha = resumo_padrao(atual.nome, None, PULADO, motivo)
+        elif resumo is not None:
+            linha = resumo_padrao(atual.nome, resumo, TETO, "teto_de_custo_atingido")
+        else:
+            try:
+                resumo = executar_passo(container, atual, ctx)
+            except Exception as exc:  # noqa: BLE001 - um passo em falha não derruba os que não dependem dele
+                linha = resumo_padrao(atual.nome, None, FALHOU, f"{type(exc).__name__}: {str(exc)[:160]}")
+            else:
+                gasto += float(resumo.get("estimated_cost_usd") or 0.0)
+                linha = resumo_padrao(atual.nome, resumo)
+        situacoes[atual.nome] = linha["situacao"]
+        linhas.append(linha)
+        if ao_terminar_passo:
+            ao_terminar_passo(atual.nome, resumo, linha)
+    return resumo_da_execucao(linhas, cycle_id=base.cycle_id, dry_run=base.dry_run, teto_custo_usd=base.max_cost_usd)

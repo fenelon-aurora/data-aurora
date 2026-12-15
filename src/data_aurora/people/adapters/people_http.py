@@ -14,6 +14,12 @@ from urllib.parse import quote, urlparse
 
 import requests
 
+from data_aurora.people.domain.closed_collections import (
+    LISTING_DONE,
+    LISTING_ROUTE_UNAVAILABLE,
+    ClosedCollection,
+    ClosedCollectionsListing,
+)
 from data_aurora.people.domain.entities import (
     ENQUEUE_DONE,
     ENQUEUE_ROUTE_UNAVAILABLE,
@@ -49,6 +55,7 @@ SERVICE = "people"
 SERVICE_KEY_HEADER = "x-aurora-provisioner-key"
 CLOSE_EXPIRED_PATH = "/internal/cycles/close-expired-collections"
 DEADLINE_REMINDERS_PATH = "/internal/cycles/send-deadline-reminders"
+CLOSED_COLLECTIONS_PATH = "/internal/cycles/collection-closed"
 FACET_EVIDENCE_PENDING_PATH = "/internal/facet-evidence/pending"
 FACET_EVIDENCE_INPUT_PATH = "/internal/conversations/{id}/facet-evidence-input"
 FACET_EVIDENCE_SAVE_PATH = "/internal/conversations/{id}/facet-evidence"
@@ -519,3 +526,18 @@ class PeopleHttpAdapter:
         if status not in RESULT_ANALYSIS_STATUSES:
             raise UpstreamError(SERVICE, f"{path} status desconhecido: {status[:40]}", resp.status_code)
         return SaveResultAnalysisResult("saved", status=status, stale=bool(saved.get("stale")))
+
+    def list_closed_collections(self, *, closed_since: str | None = None) -> ClosedCollectionsListing:
+        """Ciclos com a coleta encerrada (frente ESTEIRA). 404/405/501 = rota ainda não publicada no People."""
+        path = CLOSED_COLLECTIONS_PATH
+        resp = self._request("GET", path, params={"closed_since": closed_since} if closed_since else None)
+        if resp.status_code in (404, 405, 501):
+            return ClosedCollectionsListing(LISTING_ROUTE_UNAVAILABLE)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        cycles = tuple(
+            ClosedCollection(cycle_id=str(c["cycle_id"]), closed_at=str(c.get("closed_at") or ""))
+            for c in body.get("cycles") or [] if isinstance(c, dict) and c.get("cycle_id")
+        )
+        return ClosedCollectionsListing(LISTING_DONE, cycles)

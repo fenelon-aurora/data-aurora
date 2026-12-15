@@ -6,7 +6,10 @@ a DAG nasce pausada e só deve ser ativada depois delas.
 
 Idempotente: o People só lista o que tem evidência ausente ou desatualizada (`inputDigest`) e a gravação de
 uma entrada já gravada devolve `unchanged`. Ao terminar com sucesso, publica o Dataset
-`aurora://people/facet_evidence`, que a DAG de nota pode usar como agenda.
+`aurora://people/facet_evidence` (agenda da nota em sombra, `people_generate_facet_score`).
+
+Agenda: só manual (reexecução). A rotina é a esteira de geração `people_generate_cycle_results`, disparada pelo
+encerramento da coleta do ciclo (frente ESTEIRA).
 """
 from __future__ import annotations
 
@@ -98,9 +101,9 @@ DEFAULT_ARGS = {
 @dag(
     dag_id="people_generate_facet_evidence",
     description="Gera a evidência por faceta das conversas de ciclos encerrados (People + IA)",
-    # 03:35 UTC = 00:35 em Brasília, 30 min depois de people_close_expired_collections (03:05 UTC),
-    # para pegar os ciclos que acabaram de encerrar.
-    schedule="35 3 * * *",
+    # Só reexecução manual: a rotina é o passo `evidencia` de `people_generate_cycle_results`, disparada pelo
+    # encerramento da coleta (momento único de geração). Agendada, rodaria junto com a esteira e pagaria duas vezes.
+    schedule=None,
     start_date=datetime(2026, 11, 1),
     catchup=False,
     max_active_runs=1,

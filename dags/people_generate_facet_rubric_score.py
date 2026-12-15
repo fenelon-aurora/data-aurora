@@ -4,7 +4,8 @@ Por conversa pendente: entrada no People → IA em lotes de até 8 facetas → g
 PUT só quando a versão ou a entrada mudaram; só as facetas em erro quando é repetição). Contratos:
 `ia-aurora/docs/contracts/facet-rubric-score-internal.md` e as rotas `/internal/facet-rubric-score*` do People.
 
-Agenda: o Dataset `aurora://people/facet_evidence`, publicado a cada execução bem-sucedida da DAG de evidência.
+Agenda: só manual (reexecução). A rotina é o passo `etapa_1` da esteira `people_generate_cycle_results`, disparada
+pelo encerramento da coleta (frente ESTEIRA); com o Dataset da evidência, rodaria junto com a esteira.
 Idempotente: o People só lista conversa sem nota, com nota de outra versão do avaliador ou de outra entrada, ou com
 facetas em erro. Cada faceta custa cerca de US$ 0,05: a execução para de começar conversas quando o custo estimado
 passa de `teto_custo_usd`. A DAG de nota do Modelo A (`people_generate_facet_score`) continua à parte.
@@ -108,7 +109,8 @@ DEFAULT_ARGS = {
 @dag(
     dag_id="people_generate_facet_rubric_score",
     description="Nota por faceta do avaliador de rubrica (LLM) das conversas com evidência por faceta (People + IA)",
-    schedule=[FACET_EVIDENCE_DATASET],
+    # Só reexecução manual: a rotina é a esteira `people_generate_cycle_results` (encerramento da coleta).
+    schedule=None,
     start_date=datetime(2026, 12, 1),
     catchup=False,
     max_active_runs=1,

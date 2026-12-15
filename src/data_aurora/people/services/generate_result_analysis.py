@@ -24,8 +24,9 @@ visão que não é `por_pessoa`: o pedido é ignorado e contado, sem chamar a IA
 que falha (IA ou People): o pedido fica com erro, nada é gravado e ele volta na próxima execução. Um pedido com erro
 não para os outros. Param a execução a chave recusada (401/403) e o caso em que todos os pedidos iniciados falharam.
 
-Custo: `COST_PER_ANALYSIS_USD` por pessoa é a estimativa do plano e **nunca foi medida** (a IA faz até duas
-tentativas por análise e não devolve o consumo na resposta). Quando a soma estimada passa do teto, nenhum pedido novo
+Custo: `COST_PER_ANALYSIS_USD` por pessoa é estimativa medida por consumo em dev (15/12/2026), com preço não
+conferido (a IA faz até duas tentativas por análise e não devolve o consumo na resposta; ver a constante).
+Quando a soma estimada passa do teto, nenhum pedido novo
 é começado. Nunca registra texto de análise, de evidência, nome ou e-mail: só ids, contagens, estados e custo.
 """
 from __future__ import annotations
@@ -53,8 +54,12 @@ logger = get_logger(__name__)
 MAX_LIMIT = 500
 DEFAULT_LIMIT = 50
 DEFAULT_MAX_COST_USD = 10.0
-# Estimativa do plano por análise de uma pessoa; nunca medida (ia-aurora `plan-resultados-analise-aurora.md`, I-12).
-COST_PER_ANALYSIS_USD = 0.15
+# Por análise de uma pessoa (I-12). Estimativa medida por consumo, preço não conferido. Medido em dev em 15/12/2026:
+# ~40 mil tokens de entrada por chamada (parte em cache de prompt), 4,6 mil a 6 mil+ de saída, até duas tentativas por
+# análise; três pessoas custaram quatro chamadas (~1,33 por pessoa). O ia-aurora não tem tabela de preço do
+# claude-sonnet-5-5 (só o preço da leitura de cache, US$ 0,30/M, em `docs/plan-pa2-qualidade-selecao.md`); US$ 0,30
+# é a estimativa do coordenador e é coerente com o consumo. Era 0,15 (estimativa do plano, nunca medida).
+COST_PER_ANALYSIS_USD = 0.30
 # A fila do People devolve no máximo 500 pedidos, os mais antigos primeiro, e não filtra: lê-se o máximo e filtra-se
 # aqui. Com mais de 500 pendentes, os pedidos além disso não são vistos nesta execução (`queue_truncated`).
 QUEUE_READ_LIMIT = 500

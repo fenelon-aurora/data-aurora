@@ -253,7 +253,7 @@ def _rodar(task_id: str, params: dict | None, passo) -> dict:
                         description="Máximo de conversas por passo nesta execução"),
         "teto_custo_usd": Param(
             10.0, type="number", exclusiveMinimum=0, maximum=200,
-            description="Teto da execução inteira (todos os passos; US$ 0,05 por chamada da nota, 0,15 por análise)",
+            description="Teto da execução inteira (todos os passos; US$ 0,05 por chamada da nota, 0,30 por análise)",
         ),
     },
     tags=["data-aurora", "people", "ia", "nota", "avaliador-rubrica", "tres-etapas"],

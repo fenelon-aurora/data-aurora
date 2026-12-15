@@ -3,6 +3,15 @@
 Depende da rota interna `POST /internal/cycles/close-expired-collections` do People, que ainda não
 existe: a DAG nasce pausada (padrão do Airflow) e só deve ser ativada depois dela.
 A operação é idempotente no People; rodar de novo não encerra nada a mais.
+
+Encerramento da coleta = momento único de geração (frente ESTEIRA). Depois de `encerrar`, `ciclos_para_gerar` junta os
+ciclos que acabaram de ser encerrados e os encerrados à mão pelo RH nos últimos `dias_varredura` dias
+(`GET /internal/cycles/collection-closed`), e `disparar_geracao` dispara uma execução de
+`people_generate_cycle_results` por ciclo (`TriggerDagRunOperator`, `conf={"cycle_id": ...}`, sem esperar). As duas
+tarefas rodam mesmo se `encerrar` falhar (`all_done`): a varredura não depende do encerramento de hoje. Em `dry_run`
+nada é disparado. O id da execução disparada é fixo por (execução desta DAG, ciclo) e uma repetição não dispara de
+novo (`skip_when_already_exists`); repetir o mesmo ciclo em dias seguidos só custa leitura (a geração é idempotente)
+e conclui o que não coube no teto de uma execução. Encerramento à mão pelo RH é gerado na varredura do dia seguinte.
 """
 from __future__ import annotations
 
@@ -16,6 +25,9 @@ if str(_SRC) not in sys.path:
 
 from airflow.decorators import dag, task  # noqa: E402
 from airflow.models.param import Param  # noqa: E402
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator  # noqa: E402
+
+GERACAO_DAG_ID = "people_generate_cycle_results"
 
 
 def _contexto_execucao() -> dict:
@@ -86,7 +98,11 @@ DEFAULT_ARGS = {
     max_active_runs=1,
     is_paused_upon_creation=True,
     default_args=DEFAULT_ARGS,
-    params={"dry_run": Param(False, type="boolean", description="Só lista o que seria encerrado")},
+    params={
+        "dry_run": Param(False, type="boolean", description="Só lista o que seria encerrado (e não dispara a geração)"),
+        "dias_varredura": Param(7, type="integer", minimum=0, maximum=60,
+                                description="Gera também os encerrados à mão nestes últimos dias (0: só os de hoje)"),
+    },
     tags=["data-aurora", "people", "ciclo"],
 )
 def people_close_expired_collections():
@@ -113,7 +129,41 @@ def people_close_expired_collections():
                   ciclos=result.closed_cycle_ids)
         return resumo
 
-    encerrar()
+    @task(trigger_rule="all_done", on_success_callback=None)
+    def ciclos_para_gerar(params: dict | None = None) -> list[dict]:
+        """Uma entrada por ciclo a gerar: `trigger_run_id` fixo por (esta execução, ciclo) e `conf` com o ciclo."""
+        from airflow.operators.python import get_current_context
+
+        from data_aurora.container import build_container
+        from data_aurora.shared.logging import get_logger, log_event, log_execucao
+
+        logger = get_logger("dags.people_close_expired_collections")
+        params = params or {}
+        dry_run = bool(params.get("dry_run", False))
+        dias = int(params.get("dias_varredura") if params.get("dias_varredura") is not None else 7)
+        log_execucao(logger, {**_contexto_execucao(), "dry_run": dry_run, "dias_varredura": dias})
+        if dry_run:
+            log_event(logger, "resumo", ciclos=0, situacao="dry_run_nao_dispara")
+            return []
+        ctx = get_current_context()
+        encerrados = ctx["ti"].xcom_pull(task_ids="encerrar")
+        encerrados = encerrados.get("cycle_ids", []) if isinstance(encerrados, dict) else []
+        result = build_container().cycles_to_generate.execute(just_closed=encerrados, days=dias)
+        log_event(logger, "resumo", ciclos=len(result.cycle_ids), encerrados_agora=result.just_closed,
+                  listados=result.listed, listagem=result.listing_status, ciclo_ids=result.cycle_ids)
+        return [{"trigger_run_id": f"encerramento__{ctx['run_id']}__{cycle_id}", "conf": {"cycle_id": cycle_id}}
+                for cycle_id in result.cycle_ids]
+
+    ciclos = ciclos_para_gerar()
+    encerrar() >> ciclos
+    # Lista vazia: a tarefa mapeada fica `skipped`, sem erro.
+    TriggerDagRunOperator.partial(
+        task_id="disparar_geracao",
+        trigger_dag_id=GERACAO_DAG_ID,
+        wait_for_completion=False,
+        skip_when_already_exists=True,
+        on_success_callback=None,
+    ).expand_kwargs(ciclos)
 
 
 people_close_expired_collections()
