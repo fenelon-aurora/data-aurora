@@ -445,7 +445,7 @@ class PeopleHttpAdapter:
 
     def enqueue_result_analyses(
         self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
-        views: tuple[str, ...] = (), cycle_views: bool = False,
+        views: tuple[str, ...] = (), cycle_views: bool = False, prompt_version: str | dict[str, str] | None = None,
     ) -> EnqueueResultAnalysesResult:
         """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
         ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
@@ -461,6 +461,10 @@ class PeopleHttpAdapter:
         # CICLO: também Visão geral e Entre competências do ciclo; a resposta ganha `cycleViews` com as contagens.
         if cycle_views:
             corpo["cycleViews"] = True
+        # INTEGRAÇÃO: versão do prompt (texto = só `por_pessoa`; objeto = por visão). Pronta ou falha com outra versão
+        # guardada volta a `pending`, sem ninguém abrir tela.
+        if prompt_version:
+            corpo["promptVersion"] = prompt_version if isinstance(prompt_version, str) else dict(prompt_version)
         resp = self._request("POST", path, json=corpo)
         if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
             log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,

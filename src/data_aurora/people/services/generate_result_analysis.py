@@ -4,8 +4,9 @@
 Faz parte da mesma geração em segundo plano da nota: notas e análises são geradas quando o período de coleta do ciclo
 fecha (que é também a liberação dos resultados). Não é um passo sob demanda.
 
-0. com um ciclo informado, pede ao People para enfileirar (`POST .../result-analyses/enqueue`) toda pessoa do ciclo
-   sem análise por pessoa ou com análise de outra impressão digital (ninguém precisa abrir a tela);
+0. com um ciclo informado, pergunta à IA a versão atual do prompt (`GET .../result-analysis/version`) e pede ao
+   People para enfileirar (`POST .../result-analyses/enqueue`, com `promptVersion`) toda pessoa do ciclo sem análise
+   por pessoa, com análise de outra impressão digital ou de outra versão de prompt (ninguém precisa abrir a tela);
 1. lê a fila de pedidos pendentes no People (a tela de resultado individual também grava o pedido como `pending`);
 2. filtra aqui por ciclo e por pessoas (a rota da fila só aceita `limit`) e aplica o limite da execução;
 3. por pedido: entrada no People → IA (invocação direta `ia.result.analysis`, ou HTTP) → um PUT no People com o
@@ -56,7 +57,7 @@ from data_aurora.people.domain.entities import (
     PendingResultAnalysis,
 )
 from data_aurora.people.domain.ports import ResultAnalysisPeoplePort, ResultAnalystPort
-from data_aurora.shared.domain.errors import UpstreamError
+from data_aurora.shared.domain.errors import ConfigError, UpstreamError
 from data_aurora.shared.logging import etapa, get_logger, log_event
 
 logger = get_logger(__name__)
@@ -140,7 +141,7 @@ class GenerateResultAnalysis:
         with etapa(logger, "generate_result_analysis", ciclo_id=cycle_id, pessoas_filtradas=len(pessoas),
                    limite=limit, teto_custo_usd=max_cost_usd, dry_run=dry_run) as fim:
             retry_failed = bool(retry_failed)
-            enfileiramento = self._enqueue(cycle_id, pessoas, dry_run, retry_failed)
+            enfileiramento, versao = self._enqueue(cycle_id, pessoas, dry_run, retry_failed)
             fila = self._people.list_pending_result_analyses(limit=QUEUE_READ_LIMIT)
             truncada = len(fila) >= QUEUE_READ_LIMIT
             do_escopo = [
@@ -164,6 +165,7 @@ class GenerateResultAnalysis:
                 return GenerateResultAnalysisResult(len(fila), truncada, listed, skipped=sem_entrada,
                                                     projected_cost_usd=previsto, dry_run=True,
                                                     enqueue=enfileiramento, retry_failed=retry_failed,
+                                                    prompt_version=versao,
                                                     views=self._views,
                                                     by_view=_por_visao(pedidos, dict.fromkeys(sem_entrada, "skipped")))
 
@@ -197,6 +199,7 @@ class GenerateResultAnalysis:
                 ready=tuple(buckets["ready"]), failed=tuple(buckets["failed"]), skipped=tuple(buckets["skipped"]),
                 errors=tuple(buckets["error"]), not_reached=tuple(not_reached), stale=tuple(stale),
                 failure_reasons=motivos, llm_calls=calls, estimated_cost_usd=cost, enqueue=enfileiramento,
+                prompt_version=versao,
                 retry_failed=retry_failed, views=self._views, by_view=_por_visao(pedidos, desfecho),
             )
             fim.update(enfileiramento=enfileiramento.status, enfileiradas=enfileiramento.enqueued,
@@ -211,21 +214,25 @@ class GenerateResultAnalysis:
 
     def _enqueue(
         self, cycle_id: str | None, pessoas: frozenset[str], dry_run: bool, retry_failed: bool = False
-    ) -> EnqueueResultAnalysesResult:
-        """Enfileira as análises ausentes ou vencidas do ciclo (e as `failed`, com `retry_failed`). Nunca derruba a
-        execução, salvo chave recusada."""
+    ) -> tuple[EnqueueResultAnalysesResult, dict[str, str] | None]:
+        """Enfileira as análises ausentes ou vencidas do ciclo (e as `failed`, com `retry_failed`, e as escritas com
+        outra versão de prompt). Devolve o resultado e a versão mandada. Nunca derruba a execução, salvo chave
+        recusada."""
         if dry_run:
             # Enfileirar escreve no People: em `dry_run` a contagem é só do que já está na fila.
             log_event(logger, "generate_result_analysis.enfileirar", situacao=ENQUEUE_SKIPPED_DRY_RUN)
-            return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_DRY_RUN)
+            return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_DRY_RUN), None
         if cycle_id is None:
             log_event(logger, "generate_result_analysis.enfileirar", logging.WARNING,
                       situacao=ENQUEUE_SKIPPED_NO_CYCLE)
-            return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE)
+            return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE), None
+        versao = self._prompt_version()
         try:
             # EVOL: a instância da Minha Evolução pede só a visão dela (`views`). CICLO: a padrão, sem filtro de
             # pessoas, pede também Visão geral e Entre competências do ciclo (`cycleViews`).
-            extra = {"cycle_views": not pessoas} if self._default else {"views": self._views}
+            extra: dict = {"cycle_views": not pessoas} if self._default else {"views": self._views}
+            if versao is not None:
+                extra["prompt_version"] = versao
             r = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)),
                                                      retry_failed=retry_failed, **extra)
         except UpstreamError as exc:
@@ -233,14 +240,45 @@ class GenerateResultAnalysis:
                 raise
             log_event(logger, "generate_result_analysis.enfileirar", logging.WARNING, ciclo_id=cycle_id,
                       situacao=ENQUEUE_FAILED, status=exc.status, erro=type(exc).__name__)
-            return EnqueueResultAnalysesResult(ENQUEUE_FAILED)
+            return EnqueueResultAnalysesResult(ENQUEUE_FAILED), versao
         log_event(logger, "generate_result_analysis.enfileirar",
                   logging.INFO if r.status == ENQUEUE_DONE else logging.WARNING, ciclo_id=cycle_id,
-                  situacao=r.status, refazer_falhas=retry_failed,
+                  situacao=r.status, refazer_falhas=retry_failed, versao_prompt=versao,
                   enfileiradas=r.enqueued, ja_pendentes=r.already_pending,
                   ja_em_dia=r.already_fresh, nao_elegiveis=r.not_eligible, falhas_mantidas=r.failed_kept,
                   total=r.total, visoes_de_ciclo_enfileiradas=r.cycle_views.enqueued if r.cycle_views else None)
-        return r
+        return r, versao
+
+    def _prompt_version(self) -> dict[str, str] | None:
+        """Versão atual do prompt das visões desta instância, perguntada à IA antes de enfileirar: uma análise escrita
+        com outra versão volta à fila (People, `promptVersion`), sem ninguém abrir tela.
+
+        Vai sempre como objeto `{visão: versão}` (contrato People, seção INTEGRAÇÃO), com cada visão desta instância
+        que a IA informou (hoje, só `por_pessoa`). Visão sem versão informada não vai (o People não compara versão
+        nela); visão que esta instância não gera também não (chave desconhecida no People seria 400).
+        IA sem a rota (404/405/501), sem configuração ou com erro: aviso no log e enfileira sem versão. Chave recusada
+        (401/403) sobe, como nas outras chamadas."""
+        perguntar = getattr(self._analyst, "result_analysis_prompt_versions", None)
+        if perguntar is None:
+            return None
+        try:
+            versoes = perguntar()
+        except UpstreamError as exc:
+            if exc.status in _AUTH_STATUSES:
+                raise
+            log_event(logger, "generate_result_analysis.versao_prompt", logging.WARNING, situacao="erro",
+                      status=exc.status, erro=type(exc).__name__)
+            return None
+        except ConfigError as exc:
+            log_event(logger, "generate_result_analysis.versao_prompt", logging.WARNING, situacao="sem_configuracao",
+                      erro=type(exc).__name__)
+            return None
+        if versoes is None:
+            log_event(logger, "generate_result_analysis.versao_prompt", logging.WARNING,
+                      situacao="rota_indisponivel")
+            return None
+        minhas = {v: versoes[v] for v in self._views if v in versoes}
+        return minhas or None
 
     def _process(self, pedido: PendingResultAnalysis) -> tuple[str, int, str, bool]:
         """Devolve (resultado, chamadas à IA, motivo da falha gravada, vencida ao gravar)."""
@@ -328,6 +366,8 @@ def result_analysis_summary(
         # Qualquer outro valor (`queue_only`) = a execução só viu o que já estava na fila.
         "enqueue_status": result.enqueue.status,
         "retry_failed": result.retry_failed,
+        # Versão do prompt mandada no enfileiramento (None = não mandada; ver `_prompt_version`).
+        "prompt_version": result.prompt_version,
         "queue_only": result.enqueue.status != ENQUEUE_DONE,
         "enqueued": result.enqueue.enqueued,
         "already_pending": result.enqueue.already_pending,

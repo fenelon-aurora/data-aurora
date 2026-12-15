@@ -33,6 +33,10 @@ MANAGER_READING_VERSION_PATH = "/api/v1/ia/internal/manager-reading/version"
 MANAGER_READING_PATH = "/api/v1/ia/internal/manager-reading"
 # Análise da Aurora sobre o resultado (people-aurora `docs/contrato-resultados-v4.md` §3.5).
 RESULT_ANALYSIS_PATH = "/api/v1/ia/internal/result-analysis"
+# Versão do prompt da análise (frente PESSOA): `{ view, promptVersion }`; hoje só `por_pessoa`.
+RESULT_ANALYSIS_VERSION_PATH = "/api/v1/ia/internal/result-analysis/version"
+# Rota de versão ainda não publicada: a esteira enfileira sem a versão.
+_VERSION_UNAVAILABLE_STATUSES = (404, 405, 501)
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -220,6 +224,28 @@ class IaHttpAdapter:
         if status == 200:
             return saida
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    def result_analysis_prompt_versions(self) -> dict[str, str] | None:
+        """Versão atual do prompt da análise, por visão (`{visão: versão}`). None = rota ainda não publicada
+        (404/405/501). Aceita `{ view, promptVersion }` (hoje, só `por_pessoa`; sem `view` vale `por_pessoa`) e, se a
+        IA passar a informar uma por visão, `promptVersions: {visão: versão}`."""
+        path = RESULT_ANALYSIS_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code in _VERSION_UNAVAILABLE_STATUSES:
+            return None
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        versoes: dict[str, str] = {}
+        por_visao = body.get("promptVersions")
+        if isinstance(por_visao, dict):
+            versoes.update({str(k): str(v) for k, v in por_visao.items() if isinstance(v, str) and v.strip()})
+        unica = body.get("promptVersion")
+        if isinstance(unica, str) and unica.strip():
+            versoes[str(body.get("view") or "por_pessoa")] = unica.strip()
+        if not versoes:
+            raise UpstreamError(SERVICE, f"{path} sem promptVersion", resp.status_code)
+        return versoes
 
     def result_analysis(self, body: dict) -> dict:
         """Análise da Aurora por pessoa (`AnalysisInput` → `ResultAnalysis`, status `ready` ou `failed`). Pela Lambda

@@ -122,7 +122,7 @@ class ResultAnalysisPeoplePort(Protocol):
 
     def enqueue_result_analyses(
         self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False,
-        views: tuple[str, ...] = (), cycle_views: bool = False,
+        views: tuple[str, ...] = (), cycle_views: bool = False, prompt_version: str | dict[str, str] | None = None,
     ) -> EnqueueResultAnalysesResult: ...
     # `views` (contrato EVOL.4): vazio = só a análise por pessoa, como antes; com valor, as contagens devolvidas são
     # a soma das visões pedidas (`byView`).
@@ -138,3 +138,10 @@ class ResultAnalystPort(Protocol):
     """Quem escreve a análise (a IA, por invocação direta `ia.result.analysis` ou HTTP)."""
 
     def result_analysis(self, body: dict) -> dict: ...
+
+
+class ResultAnalysisVersionPort(Protocol):
+    """Versão atual do prompt da análise, por visão (`GET .../result-analysis/version` da IA). None = rota ainda não
+    publicada. Opcional no analista: sem o método, a esteira enfileira sem versão."""
+
+    def result_analysis_prompt_versions(self) -> dict[str, str] | None: ...

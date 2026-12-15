@@ -395,6 +395,9 @@ class GenerateResultAnalysisResult:
     # `errors`, `not_reached`). Só contagens (EVOL e CICLO).
     views: tuple[str, ...] = ("por_pessoa",)
     by_view: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Versão do prompt mandada no enfileiramento (`{visão: versão}`). None = não mandada (IA
+    # sem a rota de versão, sem versão das visões desta instância, ou enfileiramento não chamado).
+    prompt_version: dict[str, str] | None = None
 
     @property
     def processed(self) -> tuple[str, ...]:

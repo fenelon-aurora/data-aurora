@@ -61,10 +61,13 @@ class FakePeople:
         self.refazer: list[bool] = []
         self.ordem: list[str] = []
         self.visoes_de_ciclo: list[bool] = []
+        self.versoes_de_prompt: list[object] = []
 
-    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False, cycle_views=False):
+    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False, views=(), cycle_views=False,
+                                prompt_version=None):
         self.refazer.append(retry_failed)
         self.visoes_de_ciclo.append(cycle_views)
+        self.versoes_de_prompt.append(prompt_version)
         self.enfileiramentos.append((cycle_id, tuple(user_ids)))
         self.ordem.append("enqueue")
         if isinstance(self.enfileirar_devolve, Exception):
