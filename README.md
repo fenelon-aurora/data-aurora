@@ -78,9 +78,10 @@ people_close_expired_collections (00:05)
   DAG cria uma tarefa por passo. Acrescentar um passo = **uma linha** em `PASSOS`:
   `Passo("nome", executar, depende_de=("passo_anterior",), peso=1)`, com `executar(container, ctx) -> dict` (resumo
   só com contagens e custo, no formato dos outros passos) no módulo da sua frente.
-- **Ordem final prevista:** `evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard → (hard skill por
-  pessoa, dentro do avaliador) → analise (por_pessoa, visões do ciclo) → minha_evolucao`. `referencia_hard` e
-  `minha_evolucao` entram nos lugares marcados em `PASSOS`; as visões do ciclo entram no passo `analise`.
+- **Ordem:** `evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard → faixa_hard → analise
+  (por_pessoa e visões do ciclo) → evolucao (Minha Evolução)`. `faixa_hard` depende de `referencia_hard`; `evolucao`
+  depende de `analise`; a análise não depende das etapas nem da hard skill (a nota já gravada basta). Antes de
+  enfileirar, a análise pergunta à IA a versão do prompt e manda `promptVersion` (`{visão: versão}`) ao People.
 - **Regras:** todas as tarefas com `all_done` (passo sem trabalho ou em falha não impede os seguintes); passo cuja
   dependência falhou ou foi pulada é pulado (`skipped`); teto de custo da execução inteira repartido pelo `peso` entre
   o passo e os seguintes (o que um passo não gasta passa adiante; peso 0 = sem teto próprio, caso da evidência);

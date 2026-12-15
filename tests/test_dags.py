@@ -19,6 +19,7 @@ def test_dags_carregam_sem_erro():
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
         "people_generate_facet_evidence", "people_generate_facet_score", "people_generate_facet_rubric_score",
         "people_generate_facet_rubric_stages", "people_generate_result_analysis", "people_generate_cycle_results",
+        "people_generate_hard_skill_bands",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -87,6 +88,10 @@ def test_dag_das_tres_etapas():
     assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
     assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
     ler, etapa_2, etapa_3, analise = (dag.get_task(t) for t in ("ler_gestor", "etapa_2", "etapa_3", "analise"))
+    # Hard skill por faixa (pacote HARD): referência → faixa → leitura do gestor; falha na hard skill não segura a nota.
+    referencia, faixa = dag.get_task("referencia_hard"), dag.get_task("faixa_hard")
+    assert referencia.downstream_task_ids == {"faixa_hard"} and faixa.downstream_task_ids == {"ler_gestor"}
+    assert faixa.trigger_rule == "all_done" and ler.trigger_rule == "all_done"
     assert ler.downstream_task_ids == {"etapa_2"} and etapa_2.downstream_task_ids == {"etapa_3"}
     assert etapa_3.downstream_task_ids == {"analise"} and not analise.downstream_task_ids
     for tarefa in (ler, etapa_2, etapa_3, analise):

@@ -27,11 +27,15 @@ from data_aurora.people.domain.entities import (
     GenerateManagerReadingResult,
     GenerateResultAnalysisResult,
 )
+from data_aurora.people.domain.hard_skill import GenerateHardSkillResult
 from data_aurora.shared.consumo_ia import MedidorConsumoIA, consumo_da_resposta
 
 
 def test_ordem_dos_passos_e_ponto_de_encaixe():
-    assert esteira.NOMES == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise", "evolucao")
+    assert esteira.NOMES == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "referencia_hard",
+                             "faixa_hard", "analise", "evolucao")
+    assert esteira.passo("referencia_hard").depende_de == ()
+    assert esteira.passo("faixa_hard").depende_de == ("referencia_hard",)
     assert esteira.passo("etapa_2").depende_de == ("etapa_1", "ler_gestor")
     assert esteira.passo("analise").depende_de == ()  # a nota já gravada basta
     assert esteira.passo("evolucao").depende_de == ("analise",)
@@ -130,6 +134,10 @@ def _container(**respostas):
                                       or GenerateManagerReadingResult("lv", 0)),
         generate_facet_rubric_score=Caso("nota", ordem, nota, ia=ia_ref),
         generate_result_analysis=Caso("analise", ordem, analise),
+        generate_hard_skill_reference=Caso("referencia_hard", ordem, respostas.get("referencia_hard")
+                                           or GenerateHardSkillResult("rv", 0)),
+        generate_hard_skill_band=Caso("faixa_hard", ordem, respostas.get("faixa_hard")
+                                      or GenerateHardSkillResult("bv", 0)),
         generate_minha_evolucao=Caso("evolucao", ordem, respostas.get("evolucao") or GenerateResultAnalysisResult(
             0, enqueue=EnqueueResultAnalysesResult("done", already_fresh=1, total=1))),
         consumo_ia=ia,
@@ -143,10 +151,12 @@ BASE = ContextoPasso(cycle_id="c1", limit=20, max_cost_usd=2.0, dry_run=False)
 def test_roda_todos_na_ordem_com_o_teto_repartido_e_o_resumo_unico():
     container, ordem = _container()
     execucao = rodar_esteira(container, BASE)
-    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise", "evolucao"]
+    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "referencia_hard", "faixa_hard",
+                     "analise", "evolucao"]
     tetos = [c["max_cost_usd"] for c in container.generate_facet_rubric_score.chamadas]
-    # etapa_1: 2/6; etapa_2: (2 - 0,1)/4; etapa_3: (2 - 0,2)/3; análise: (2 - 0,3)/2; evolução: (2 - 0,6)/1.
-    assert tetos == [0.33, 0.47, 0.6]
+    # etapa_1: 2/8; etapa_2: (2 - 0,1)/6; etapa_3: (2 - 0,2)/5; hard sem gasto; análise: (2 - 0,3)/2; evolução:
+    # (2 - 0,6)/1.
+    assert tetos == [0.25, 0.32, 0.36]
     assert container.generate_result_analysis.chamadas[0]["max_cost_usd"] == pytest.approx(0.85)
     assert container.generate_minha_evolucao.chamadas[0]["max_cost_usd"] == pytest.approx(1.4)
     assert container.generate_result_analysis.chamadas[0]["cycle_id"] == "c1"
@@ -168,7 +178,7 @@ def test_falha_pula_so_quem_depende_dela():
     # etapa_2 depende da etapa_1 e etapa_3 da etapa_2: puladas. Leitura do gestor e análise rodam.
     assert passos["etapa_2"]["situacao"] == PULADO and passos["etapa_3"]["situacao"] == PULADO
     assert passos["etapa_2"]["motivo"] == "dependencia_falhou:etapa_1"
-    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "analise", "evolucao"]
+    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "referencia_hard", "faixa_hard", "analise", "evolucao"]
     assert execucao["total"]["passos_com_falha"] == ["etapa_1"]
     assert execucao["total"]["passos_pulados"] == ["etapa_2", "etapa_3"]
 
@@ -176,7 +186,32 @@ def test_falha_pula_so_quem_depende_dela():
 def test_falha_da_evidencia_pula_a_cadeia_da_nota_mas_nao_a_analise():
     container, ordem = _container(evidencia=RuntimeError("x"))
     rodar_esteira(container, BASE)
-    assert ordem == ["evidencia", "ler_gestor", "analise", "evolucao"]
+    assert ordem == ["evidencia", "ler_gestor", "referencia_hard", "faixa_hard", "analise", "evolucao"]
+
+
+def test_referencia_hard_em_falha_pula_a_faixa_mas_nao_a_analise_nem_a_evolucao():
+    container, ordem = _container(referencia_hard=RuntimeError("x"))
+    execucao = rodar_esteira(container, BASE)
+    passos = {p["passo"]: p for p in execucao["passos"]}
+    assert passos["faixa_hard"]["situacao"] == PULADO
+    assert passos["faixa_hard"]["motivo"] == "dependencia_falhou:referencia_hard"
+    assert ordem[-2:] == ["analise", "evolucao"] and "faixa_hard" not in ordem
+
+
+def test_hard_sem_trabalho_nao_pula_a_faixa_e_faixa_em_falha_nao_segura_a_analise():
+    container, ordem = _container(faixa_hard=RuntimeError("x"))
+    execucao = rodar_esteira(container, BASE)
+    passos = {p["passo"]: p for p in execucao["passos"]}
+    assert passos["referencia_hard"]["situacao"] == SEM_TRABALHO and passos["faixa_hard"]["situacao"] == FALHOU
+    assert ordem[-3:] == ["faixa_hard", "analise", "evolucao"]
+
+
+def test_resumo_da_hard_conta_prontos_como_gerados():
+    pronto = GenerateHardSkillResult("rv", 2, listed=("a", "b"), ready=("a", "b"), llm_calls=2,
+                                     estimated_cost_usd=0.2)
+    container, _ = _container(referencia_hard=pronto)
+    passos = {p["passo"]: p for p in rodar_esteira(container, BASE)["passos"]}
+    assert passos["referencia_hard"]["situacao"] == OK and passos["referencia_hard"]["gerados"] == 2
 
 
 def test_falha_da_analise_pula_a_minha_evolucao():
@@ -193,10 +228,11 @@ def test_teto_esgotado_nao_comeca_os_passos_seguintes_mas_em_contagem_roda_tudo(
     execucao = rodar_esteira(container, BASE)
     passos = {p["passo"]: p for p in execucao["passos"]}
     assert ordem == ["evidencia", "etapa_1"]
-    assert {passos[n]["situacao"] for n in ("ler_gestor", "etapa_2", "etapa_3", "analise", "evolucao")} == {TETO}
+    assert {passos[n]["situacao"] for n in ("ler_gestor", "etapa_2", "etapa_3", "referencia_hard", "faixa_hard",
+                                            "analise", "evolucao")} == {TETO}
     container, ordem = _container(etapa_1=caro)
     rodar_esteira(container, ContextoPasso(cycle_id="c1", limit=20, max_cost_usd=2.0, dry_run=True))
-    assert len(ordem) == 7
+    assert len(ordem) == 9
     assert all(c["dry_run"] for c in container.generate_facet_rubric_score.chamadas)
 
 
@@ -274,4 +310,4 @@ def test_script_falha_de_um_passo_segue_e_sai_com_codigo_1(monkeypatch, capsys):
     final = linhas[-1]["resumo_da_execucao"]
     assert final["total"]["passos_com_falha"] == ["ler_gestor"]
     assert final["total"]["passos_pulados"] == ["etapa_2", "etapa_3"]
-    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "analise", "evolucao"]
+    assert ordem == ["evidencia", "etapa_1", "ler_gestor", "referencia_hard", "faixa_hard", "analise", "evolucao"]

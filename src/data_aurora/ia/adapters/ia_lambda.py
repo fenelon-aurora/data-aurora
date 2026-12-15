@@ -20,6 +20,10 @@ EVENT_FACET_RUBRIC_SCORE = "ia.facet.rubric_score"
 EVENT_MANAGER_READING = "ia.manager.reading"
 # Análise da Aurora por pessoa (people-aurora `docs/contrato-resultados-v4.md` §3.5): mesma Lambda de worker.
 EVENT_RESULT_ANALYSIS = "ia.result.analysis"
+# Hard skill por faixa (ia-aurora `docs/contracts/hard-skill-band-internal.md`): tempo 1 (referência, com busca na
+# internet) e tempo 2 (faixa da pessoa), na mesma Lambda de worker.
+EVENT_HARD_SKILL_REFERENCE = "ia.hard_skill.reference"
+EVENT_HARD_SKILL_BAND = "ia.hard_skill.band"
 READ_TIMEOUT_SECONDS = 310.0
 
 

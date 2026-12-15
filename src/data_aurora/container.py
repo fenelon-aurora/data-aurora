@@ -4,7 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
-from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING, EVENT_RESULT_ANALYSIS, IaRubricLambdaInvoker
+from data_aurora.ia.adapters.ia_lambda import (
+    EVENT_HARD_SKILL_BAND,
+    EVENT_HARD_SKILL_REFERENCE,
+    EVENT_MANAGER_READING,
+    EVENT_RESULT_ANALYSIS,
+    IaRubricLambdaInvoker,
+)
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.domain.entities import RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
@@ -12,6 +18,8 @@ from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
+from data_aurora.people.services.generate_hard_skill_band import GenerateHardSkillBand
+from data_aurora.people.services.generate_hard_skill_reference import GenerateHardSkillReference
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
 from data_aurora.people.services.generate_result_analysis import COST_PER_EVOLUTION_USD, GenerateResultAnalysis
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
@@ -43,6 +51,9 @@ class Container:
     consumo_ia: MedidorConsumoIA
     # Minha Evolução (contrato EVOL): mesma esteira da análise, visão própria, depois da análise por pessoa.
     generate_minha_evolucao: GenerateResultAnalysis | None = None
+    # Hard skill por faixa (pacote HARD): tempo 1 (referência) e tempo 2 (faixa da pessoa).
+    generate_hard_skill_reference: GenerateHardSkillReference | None = None
+    generate_hard_skill_band: GenerateHardSkillBand | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -89,9 +100,19 @@ def build_container(settings: Settings | None = None) -> Container:
             IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region, event=EVENT_RESULT_ANALYSIS)
             if settings.ia_rubric_score_lambda else None
         )
+        # Hard skill por faixa: os dois tempos também pela mesma Lambda de worker.
+        hard_reference_invoker, hard_band_invoker = (
+            (IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region,
+                                   event=EVENT_HARD_SKILL_REFERENCE),
+             IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region,
+                                   event=EVENT_HARD_SKILL_BAND))
+            if settings.ia_rubric_score_lambda else (None, None)
+        )
         ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker,
                            manager_reading_invoker=manager_reading_invoker,
-                           result_analysis_invoker=result_analysis_invoker)
+                           result_analysis_invoker=result_analysis_invoker,
+                           hard_skill_reference_invoker=hard_reference_invoker,
+                           hard_skill_band_invoker=hard_band_invoker)
         # Soma o consumo que a IA informa nas respostas, por passo da esteira (D-07); não muda nenhuma chamada.
         ia = MedidorConsumoIA(ia)
         container = Container(
@@ -108,6 +129,8 @@ def build_container(settings: Settings | None = None) -> Container:
             consumo_ia=ia,
             generate_minha_evolucao=GenerateResultAnalysis(
                 people, ia, views=(RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,), cost_per_analysis_usd=COST_PER_EVOLUTION_USD),
+            generate_hard_skill_reference=GenerateHardSkillReference(people, ia),
+            generate_hard_skill_band=GenerateHardSkillBand(people, ia),
         )
         logger.info("Completed build_container")
         return container

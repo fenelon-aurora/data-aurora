@@ -36,6 +36,8 @@ from data_aurora.people.services.facet_rubric_stages import (
     manager_reading_summary,
     stage_summary,
 )
+from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
+from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
 from data_aurora.people.services.generate_result_analysis import result_analysis_summary
 
 # Situação de cada passo no resumo final.
@@ -96,6 +98,21 @@ def _ler_gestor(container: Any, ctx: ContextoPasso) -> dict:
     return manager_reading_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
 
+def _referencia_hard(container: Any, ctx: ContextoPasso) -> dict:
+    # Tempo 1 da hard skill por faixa (HARD): uma referência por hard skill do perfil-alvo.
+    r = container.generate_hard_skill_reference.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                        max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
+    return hard_skill_reference_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
+def _faixa_hard(container: Any, ctx: ContextoPasso) -> dict:
+    # Tempo 2 (HARD): faixa de cada pessoa × hard skill com linha da etapa 1 e referência atual (`waiting_reference`
+    # conta as que esperam a referência).
+    r = container.generate_hard_skill_band.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                   max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
+    return hard_skill_band_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
 def _analise(container: Any, ctx: ContextoPasso) -> dict:
     r = container.generate_result_analysis.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
                                                    max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run,
@@ -111,16 +128,18 @@ def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
     return result_analysis_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
 
-# Ordem final prevista (README, "Esteira de geração"): evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
-# referencia_hard → (hard skill por pessoa, dentro do avaliador) → analise (por_pessoa, visões do ciclo) →
-# evolucao (Minha Evolução). Os passos das outras frentes entram aqui, uma linha cada, no lugar marcado.
+# Ordem (README, "Esteira de geração"): evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard →
+# faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução). Passo novo = uma linha aqui.
 PASSOS: tuple[Passo, ...] = (
     Passo("evidencia", _evidencia, peso=0),
     Passo("etapa_1", _etapa(1), depende_de=("evidencia",)),
     Passo("ler_gestor", _ler_gestor),
     Passo("etapa_2", _etapa(2), depende_de=("etapa_1", "ler_gestor")),
     Passo("etapa_3", _etapa(3), depende_de=("etapa_2",)),
-    # frente HARD: Passo("referencia_hard", ..., depende_de=(...)),
+    # Hard skill por faixa (frente HARD). A faixa precisa da referência atual: referência em falha pula a faixa;
+    # referência sem nada a fazer, não. A análise e a Minha Evolução nunca esperam por elas.
+    Passo("referencia_hard", _referencia_hard),
+    Passo("faixa_hard", _faixa_hard, depende_de=("referencia_hard",)),
     # A nota já gravada (a da etapa 1 basta) é entrada válida: a análise roda mesmo com etapa anterior em falha.
     Passo("analise", _analise),
     # Minha Evolução (frente EVOL): depois da análise por pessoa, na mesma geração; pulada se a análise falhar.
@@ -159,8 +178,8 @@ def motivo_para_pular(atual: Passo, situacoes: Mapping[str, str]) -> str | None:
 def situacao_do_resumo(resumo: Mapping[str, Any]) -> str:
     if resumo.get("budget_exhausted") or count_of(resumo.get("not_reached")):
         return TETO
-    feito = sum(count_of(resumo.get(k)) for k in ("listed", "created", "replaced", "merged", "generated", "failed",
-                                                  "errors", "skipped", "conflicts"))
+    feito = sum(count_of(resumo.get(k)) for k in ("listed", "created", "replaced", "merged", "generated", "ready",
+                                                  "failed", "errors", "skipped", "conflicts"))
     if not resumo.get("pending_total") and not feito:
         return SEM_TRABALHO
     return OK
@@ -182,7 +201,8 @@ def resumo_padrao(nome: str, resumo: Mapping[str, Any] | None, situacao: str | N
         "passo": nome,
         "situacao": situacao or situacao_do_resumo(resumo),
         "pendentes": int(resumo.get("pending_total") or 0),
-        "gerados": sum(count_of(resumo.get(k)) for k in ("created", "replaced", "merged", "generated")),
+        # `ready`: resumos da hard skill (HARD).
+        "gerados": sum(count_of(resumo.get(k)) for k in ("created", "replaced", "merged", "generated", "ready")),
         "sem_mudanca": count_of(resumo.get("unchanged")),
         "pulados": sum(count_of(resumo.get(k)) for k in ("skipped", "not_reached", "conflicts")),
         "falhas": sum(count_of(resumo.get(k)) for k in ("errors", "failed")),

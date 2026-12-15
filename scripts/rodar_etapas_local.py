@@ -1,5 +1,5 @@
-"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapas 1, gestor, 2 e 3 da nota → Análise da
-Aurora → Minha Evolução).
+"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapas 1, gestor, 2 e 3 da nota → referência e
+faixa das hard skills → Análise da Aurora → Minha Evolução).
 
 Um comando só: sem `--passos`, roda todos os passos de `data_aurora.esteira.PASSOS`, na ordem, para o ciclo dado (é o
 que a DAG `people_generate_cycle_results` faz depois do encerramento da coleta). Para testar em dev, onde não há
@@ -31,6 +31,14 @@ passo sem nada a fazer não impede os seguintes; o teto `--teto-custo-usd` é da
 passos pelo peso de cada um (o que um passo não gasta passa para os seguintes). Saída: uma linha JSON por passo e, no
 fim, uma linha com `resumo_da_execucao` (por passo: situação, pendentes, gerados, pulados, falhas, chamadas, custo
 estimado e tokens informados pela IA; e o total). Código de saída 1 quando algum passo falhou.
+
+Hard skill por faixa (pacote HARD, ia-aurora `docs/contracts/hard-skill-band-internal.md`): `referencia_hard` (tempo 1)
+escreve uma referência por hard skill do perfil-alvo, com busca na internet quando o conhecimento é público (US$ 0,10
+por hard skill, nunca medido); `faixa_hard` (tempo 2) classifica cada pessoa × hard skill que já tem linha da etapa 1 e
+referência atual (US$ 0,02 por item, nunca medido). Sem `--executar`, os dois só contam os pendentes; no tempo 2 a
+contagem mostra também quantos itens esperam a referência (`waiting_reference`). Os dois rodam depois da etapa 3 e
+antes da análise; `faixa_hard` depende de `referencia_hard` (referência em falha pula a faixa; sem nada a fazer, não).
+A análise e a Minha Evolução nunca esperam pelos passos de hard skill.
 """
 from __future__ import annotations
 
