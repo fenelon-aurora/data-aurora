@@ -16,7 +16,8 @@ LLM sem ninguém olhando enquanto o custo por análise não for medido). Idempot
 `pending`; o que foi gravado sai da fila. A fila do People não filtra por ciclo nem por pessoa: `cycle_id` e
 `user_ids` são aplicados aqui, sobre os até 500 pedidos mais antigos.
 
-Custo: cerca de US$ 0,15 por pessoa, estimativa do plano, nunca medida. A execução para de começar pedidos quando o
+Custo: cerca de US$ 0,30 por pessoa (estimativa medida por consumo em dev, preço não conferido).
+A execução para de começar pedidos quando o
 custo estimado passa de `teto_custo_usd`. `dry_run` só lê a fila e conta, sem chamar a IA. Pedido não elegível (sem
 resultado oficial, participação ou perfil-alvo; visão sem entrada) é ignorado e contado, e continua pendente.
 Nasce pausada. Log, XCom e e-mail só com contagens, códigos e custo: nunca texto de análise, nome ou e-mail.
@@ -134,7 +135,7 @@ DEFAULT_ARGS = {
         "limite": Param(20, type="integer", minimum=1, maximum=500, description="Máximo de pedidos por execução"),
         "teto_custo_usd": Param(
             10.0, type="number", exclusiveMinimum=0, maximum=200,
-            description="Para de começar pedidos quando o custo estimado (US$ 0,15 por pessoa, não medido) passa disto",
+            description="Para de começar pedidos quando o custo estimado (US$ 0,30 por pessoa, estimado) passa disto",
         ),
     },
     tags=["data-aurora", "people", "ia", "resultados", "analise-aurora"],

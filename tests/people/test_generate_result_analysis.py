@@ -149,11 +149,17 @@ def test_filtra_por_ciclo_e_por_pessoas_do_lado_de_ca_e_aplica_o_limite():
     assert so_pessoa.listed == ("c2:u1",)
 
 
+def test_custo_por_analise_e_a_estimativa_medida_em_dev():
+    # Medido em dev em 15/12/2026 (I-12): ~1,33 chamada por pessoa, ~40 mil tokens de entrada e 4,6 a 6 mil de saída.
+    assert COST_PER_ANALYSIS_USD == 0.30
+
+
 def test_dry_run_so_le_a_fila():
     people, ia = FakePeople([pedido("u1"), pedido("u2"), PendingResultAnalysis("c1", "visao_geral")]), FakeIa()
     r = GenerateResultAnalysis(people, ia).execute(cycle_id="c1", dry_run=True)
     assert r.dry_run and r.pending_total == 3 and len(r.listed) == 3 and r.skipped == ("c1:visao_geral",)
-    assert r.llm_calls == 0 and r.estimated_cost_usd == 0 and r.projected_cost_usd == pytest.approx(0.30)
+    assert r.llm_calls == 0 and r.estimated_cost_usd == 0
+    assert r.projected_cost_usd == pytest.approx(2 * COST_PER_ANALYSIS_USD)
     assert ia.chamadas == [] and people.puts == [] and people.entradas_pedidas == []
 
 
@@ -174,7 +180,7 @@ def test_nao_elegivel_e_ignorado_falha_da_ia_e_gravada_e_erro_nao_para_os_outros
     assert falha["status"] == "failed" and falha["failureReason"] == "no_valid_findings" and falha["blocks"] == []
     # O `failed` leva a impressão digital da entrada lida (a IA devolveu nula): sem ela o People não reenfileira.
     assert falha["userId"] == "u2" and falha["inputDigest"] == "d-u2"
-    assert r.llm_calls == 4 and r.estimated_cost_usd == pytest.approx(0.60) and r.changed
+    assert r.llm_calls == 4 and r.estimated_cost_usd == pytest.approx(4 * COST_PER_ANALYSIS_USD) and r.changed
 
 
 def test_resposta_incoerente_vira_erro_sem_gravar_e_todos_com_erro_falha_a_execucao():
@@ -199,9 +205,9 @@ def test_resposta_incoerente_vira_erro_sem_gravar_e_todos_com_erro_falha_a_execu
 
 def test_teto_de_custo_e_parametros():
     people, ia = FakePeople([pedido(f"u{i}") for i in range(5)]), FakeIa()
-    r = GenerateResultAnalysis(people, ia).execute(max_cost_usd=0.25)
+    r = GenerateResultAnalysis(people, ia).execute(max_cost_usd=1.5 * COST_PER_ANALYSIS_USD)
     assert r.ready == ("c1:u0", "c1:u1") and r.not_reached == ("c1:u2", "c1:u3", "c1:u4") and r.budget_reached
-    assert r.estimated_cost_usd == pytest.approx(0.30)
+    assert r.estimated_cost_usd == pytest.approx(2 * COST_PER_ANALYSIS_USD)
     barato = GenerateResultAnalysis(people, ia, cost_per_analysis_usd=0.01).execute(max_cost_usd=0.02)
     assert len(barato.ready) == 2 and len(barato.not_reached) == 1
     with pytest.raises(ValueError):
@@ -500,7 +506,10 @@ def test_script_passo_analise_e_o_ultimo_e_so_conta_por_padrao(monkeypatch, caps
     assert passo["estimated_cost_usd"] == 0 and passo["projected_cost_usd"] == 0.3
     # Sem --executar nada é enfileirado: a contagem é só do que já está na fila.
     assert passo["enqueue_status"] == "skipped_dry_run" and passo["queue_only"] is True and passo["enqueued"] == 0
-    assert linhas[-1] == {"ambiente": "dev", "dry_run": True, "custo_estimado_usd": 0.0}
+    final = linhas[-1]
+    assert {k: final[k] for k in ("ambiente", "dry_run", "custo_estimado_usd")} == {
+        "ambiente": "dev", "dry_run": True, "custo_estimado_usd": 0.0}
+    assert [p["passo"] for p in final["resumo_da_execucao"]["passos"]] == ["analise"]
     # Só contagens: nenhum id de pessoa na saída.
     assert "u1" not in saida and "u2" not in saida
 
