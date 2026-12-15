@@ -50,7 +50,7 @@ BLOQUEIAM = (FALHOU, PULADO)
 
 @dataclass(frozen=True)
 class ContextoPasso:
-    """Parâmetros de um passo. `user_ids` e `retry_failed` só valem para a análise (script local)."""
+    """Parâmetros de um passo. `user_ids` e `retry_failed` só valem para `analise` e `evolucao` (script local)."""
 
     cycle_id: str
     limit: int
@@ -103,9 +103,17 @@ def _analise(container: Any, ctx: ContextoPasso) -> dict:
     return result_analysis_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
 
+def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
+    # Minha Evolução (contrato EVOL): mesmo caso de uso da análise, instância com a visão `minha_evolucao`.
+    r = container.generate_minha_evolucao.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                  max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run,
+                                                  user_ids=list(ctx.user_ids), retry_failed=ctx.retry_failed)
+    return result_analysis_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
 # Ordem final prevista (README, "Esteira de geração"): evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
 # referencia_hard → (hard skill por pessoa, dentro do avaliador) → analise (por_pessoa, visões do ciclo) →
-# minha_evolucao. Os passos das outras frentes entram aqui, uma linha cada, no lugar marcado.
+# evolucao (Minha Evolução). Os passos das outras frentes entram aqui, uma linha cada, no lugar marcado.
 PASSOS: tuple[Passo, ...] = (
     Passo("evidencia", _evidencia, peso=0),
     Passo("etapa_1", _etapa(1), depende_de=("evidencia",)),
@@ -115,7 +123,8 @@ PASSOS: tuple[Passo, ...] = (
     # frente HARD: Passo("referencia_hard", ..., depende_de=(...)),
     # A nota já gravada (a da etapa 1 basta) é entrada válida: a análise roda mesmo com etapa anterior em falha.
     Passo("analise", _analise),
-    # frente EVOL: Passo("minha_evolucao", ..., depende_de=("analise",)),
+    # Minha Evolução (frente EVOL): depois da análise por pessoa, na mesma geração; pulada se a análise falhar.
+    Passo("evolucao", _evolucao, depende_de=("analise",)),
 )
 NOMES: tuple[str, ...] = tuple(p.nome for p in PASSOS)
 

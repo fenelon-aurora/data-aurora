@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING, EVENT_RESULT_ANALYSIS, IaRubricLambdaInvoker
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
+from data_aurora.people.domain.entities import RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
-from data_aurora.people.services.generate_result_analysis import GenerateResultAnalysis
+from data_aurora.people.services.generate_result_analysis import COST_PER_EVOLUTION_USD, GenerateResultAnalysis
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
@@ -40,6 +41,8 @@ class Container:
     # Esteira de geração (frente ESTEIRA): ciclos a gerar e consumo informado pela IA por passo.
     cycles_to_generate: CyclesToGenerate
     consumo_ia: MedidorConsumoIA
+    # Minha Evolução (contrato EVOL): mesma esteira da análise, visão própria, depois da análise por pessoa.
+    generate_minha_evolucao: GenerateResultAnalysis | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -103,6 +106,8 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_result_analysis=GenerateResultAnalysis(people, ia),
             cycles_to_generate=CyclesToGenerate(people),
             consumo_ia=ia,
+            generate_minha_evolucao=GenerateResultAnalysis(
+                people, ia, views=(RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,), cost_per_analysis_usd=COST_PER_EVOLUTION_USD),
         )
         logger.info("Completed build_container")
         return container

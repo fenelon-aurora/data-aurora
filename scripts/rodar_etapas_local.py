@@ -1,4 +1,5 @@
-"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapa 1 → gestor → etapas 2 e 3 → análise).
+"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapas 1, gestor, 2 e 3 da nota → Análise da
+Aurora → Minha Evolução).
 
 Um comando só: sem `--passos`, roda todos os passos de `data_aurora.esteira.PASSOS`, na ordem, para o ciclo dado (é o
 que a DAG `people_generate_cycle_results` faz depois do encerramento da coleta). Para testar em dev, onde não há
@@ -15,9 +16,15 @@ O passo `analise` gera a Análise da Aurora por pessoa, parte da mesma geração
 a coleta do ciclo fecha; não é sob demanda). Com `--executar`, primeiro pede ao People para enfileirar as
 análises ausentes ou vencidas do ciclo e depois gera as da fila; sem `--executar` nada é enfileirado e a contagem é só
 do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restringe a execução a algumas pessoas e só
-vale para esse passo: com ele, é preciso passar `--passos analise`.
-`--refazer-falhas` (só com `--passos analise` e `--executar`) reenfileira também as análises que falharam.
+vale para os passos `analise` e `evolucao`: com ele, é preciso passar `--passos` só com eles.
+`--refazer-falhas` (só com `--passos analise` e/ou `evolucao` e `--executar`) reenfileira também as análises que
+falharam.
 Desse passo saem só contagens e custo estimado (US$ 0,30 por pessoa, estimativa medida por consumo em dev).
+
+O passo `evolucao` gera a leitura da Minha Evolução (CA-4 e GE-6), logo depois da análise por pessoa e na mesma
+geração do encerramento da coleta (nunca na liberação). Mesmas regras do passo `analise`: com `--executar` enfileira a
+visão `minha_evolucao` do ciclo e gera a fila; `--user-ids` e `--refazer-falhas` valem para `analise` e `evolucao`
+(sozinhos ou juntos). Custo estimado: US$ 0,20 por pessoa, nunca medido.
 
 Regras da execução (as da DAG, `data_aurora.esteira`): passo cuja dependência falhou é pulado e os outros seguem;
 passo sem nada a fazer não impede os seguintes; o teto `--teto-custo-usd` é da execução inteira, repartido entre os
@@ -37,6 +44,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 # A ordem e a lista dos passos vêm de `data_aurora.esteira.PASSOS` (a mesma da DAG orquestradora).
 from data_aurora.esteira import NOMES as PASSOS  # noqa: E402
 
+# Passos que filtram por pessoa e reabrem falhas (análise da Aurora e Minha Evolução).
+PASSOS_DE_ANALISE = frozenset({"analise", "evolucao"})
+
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -45,9 +55,9 @@ def main() -> int:
     p.add_argument("--limite", type=int, default=20, help="máximo de conversas por passo")
     p.add_argument("--teto-custo-usd", type=float, default=2.0, help="teto de custo da execução inteira")
     p.add_argument("--user-ids", default="",
-                   help="ids de pessoas separados por vírgula; só para o passo analise (exige --passos analise)")
+                   help="ids de pessoas separados por vírgula; só para analise/evolucao (exige --passos entre eles)")
     p.add_argument("--refazer-falhas", action="store_true",
-                   help="reenfileira também as análises que falharam; só com --passos analise e --executar")
+                   help="reenfileira também as análises que falharam; só com --passos analise/evolucao e --executar")
     p.add_argument("--executar", action="store_true", help="chama o modelo e grava; sem isto, só conta")
     args = p.parse_args()
 
@@ -61,14 +71,15 @@ def main() -> int:
         return 2
 
     user_ids = [x.strip() for x in args.user_ids.split(",") if x.strip()]
-    if user_ids and pedidos != ["analise"]:
+    so_analise = bool(pedidos) and set(pedidos) <= PASSOS_DE_ANALISE
+    if user_ids and not so_analise:
         # Os outros passos não filtram por pessoa: rodariam no ciclo inteiro.
-        print("Recusado: --user-ids só vale para o passo analise. Use --passos analise.")
+        print("Recusado: --user-ids só vale para os passos analise e evolucao. Use --passos analise,evolucao.")
         return 2
 
-    if args.refazer_falhas and (pedidos != ["analise"] or not args.executar):
+    if args.refazer_falhas and (not so_analise or not args.executar):
         # Refazer falhas é do enfileiramento da análise, que só acontece com --executar.
-        print("Recusado: --refazer-falhas só vale com --passos analise e --executar.")
+        print("Recusado: --refazer-falhas só vale com --passos analise e/ou evolucao e --executar.")
         return 2
 
     if args.executar and not os.environ.get("IA_RUBRIC_SCORE_LAMBDA", "").strip():
@@ -94,6 +105,7 @@ def main() -> int:
     print(json.dumps({"ambiente": ambiente, "dry_run": dry_run, "custo_estimado_usd": round(custo, 4),
                       "resumo_da_execucao": execucao}, ensure_ascii=False, default=str))
     return 1 if execucao["total"]["passos_com_falha"] else 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
