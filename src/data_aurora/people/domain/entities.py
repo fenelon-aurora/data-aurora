@@ -295,3 +295,101 @@ class GenerateManagerReadingResult:
     @property
     def changed(self) -> bool:
         return bool(self.processed or self.conflicts or self.errors)
+
+
+RESULT_ANALYSIS_VIEW_POR_PESSOA = "por_pessoa"
+RESULT_ANALYSIS_STATUSES = ("ready", "failed")
+
+
+@dataclass(frozen=True)
+class PendingResultAnalysis:
+    """Pedido de análise da Aurora na fila do People (`GET /internal/result-analyses/pending`): o escopo da análise
+    (people-aurora `docs/contrato-resultados-v4.md` §3.3). Só ids; a fila não traz nome nem texto."""
+
+    cycle_id: str
+    view: str
+    user_id: str = ""
+    user_ids: tuple[str, ...] = field(default_factory=tuple)
+    target_level: str = ""
+
+    @property
+    def key(self) -> str:
+        """Identificação do pedido no log e no resumo (`ciclo:pessoa`, com o nível-alvo quando há)."""
+        alvo = self.user_id or ",".join(self.user_ids) or self.view
+        return f"{self.cycle_id}:{alvo}" + (f":n{self.target_level}" if self.target_level else "")
+
+
+@dataclass(frozen=True)
+class SaveResultAnalysisResult:
+    """Resultado do `PUT /internal/cycles/:id/result-analyses`. `action` é `saved` ou `not_found` (404: o ciclo
+    deixou de existir). `stale` = a entrada mudou entre a leitura e a gravação (o People grava e marca vencida)."""
+
+    action: str
+    status: str = ""
+    stale: bool = False
+
+
+ENQUEUE_DONE = "done"
+# A rota de enfileirar ainda não existe neste People (404/405/501) ou o ciclo não existe (404).
+ENQUEUE_ROUTE_UNAVAILABLE = "route_unavailable"
+ENQUEUE_FAILED = "failed"
+ENQUEUE_SKIPPED_DRY_RUN = "skipped_dry_run"
+ENQUEUE_SKIPPED_NO_CYCLE = "skipped_no_cycle"
+
+
+@dataclass(frozen=True)
+class EnqueueResultAnalysesResult:
+    """Resultado do `POST /internal/cycles/:id/result-analyses/enqueue`: o People marca `pending` cada pessoa do
+    ciclo sem análise por pessoa ou com análise de outra impressão digital. Só contagens. `status` diz se a rota foi
+    chamada (`done`), se não está disponível, se falhou ou por que não foi chamada (`skipped_*`)."""
+
+    status: str
+    enqueued: int = 0
+    already_pending: int = 0
+    already_fresh: int = 0
+    not_eligible: int = 0
+    failed_kept: int = 0
+    total: int = 0
+
+
+@dataclass(frozen=True)
+class GenerateResultAnalysisResult:
+    """Resumo de uma execução de `people_generate_result_analysis`. Só ids, contagens e custo estimado."""
+
+    # Pedidos pendentes lidos da fila (até o máximo da rota); `queue_truncated` = a fila pode ter mais que isso.
+    pending_total: int
+    queue_truncated: bool = False
+    # Depois dos filtros de ciclo e de pessoas e do limite da execução.
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    ready: tuple[str, ...] = field(default_factory=tuple)
+    # A IA respondeu `failed` (com `failureReason`) e isso foi gravado no People.
+    failed: tuple[str, ...] = field(default_factory=tuple)
+    # Não elegíveis (entrada 404/409/501 ou visão sem entrada): continuam pendentes no People.
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    # Erro na chamada (IA ou People): nada gravado, continuam pendentes.
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    not_reached: tuple[str, ...] = field(default_factory=tuple)
+    # Gravadas que o People já devolveu como vencidas (a entrada mudou durante a geração).
+    stale: tuple[str, ...] = field(default_factory=tuple)
+    failure_reasons: dict[str, int] = field(default_factory=dict)
+    llm_calls: int = 0
+    estimated_cost_usd: float = 0.0
+    # Em `dry_run`: quanto custaria gerar as listadas (estimativa por pessoa, nunca medida).
+    projected_cost_usd: float = 0.0
+    dry_run: bool = False
+    # O enfileiramento feito antes de ler a fila; sem ele (`status` diferente de `done`) a execução só vê o que já
+    # estava na fila.
+    enqueue: EnqueueResultAnalysesResult = field(
+        default_factory=lambda: EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE))
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.ready + self.failed
+
+    @property
+    def budget_reached(self) -> bool:
+        return bool(self.not_reached)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.processed or self.errors)

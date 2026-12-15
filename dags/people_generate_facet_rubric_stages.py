@@ -2,8 +2,17 @@
 
 Contrato: `ia-aurora/docs/contracts/facet-rubric-score-stages.md` (§4; rotas em §2 e §3). Ordem por ciclo:
 evidência → etapa 1 (`people_generate_facet_rubric_score`, sem mudança) → **esta DAG**: leitura da conversa do
-gestor → etapa 2 (+ conversa do gestor) → etapa 3 (+ validação do gestor). Cada passo lê os pendentes no People,
-chama a IA por invocação direta (`ia.manager.reading` e `ia.facet.rubric_score` com `stage`) e grava no People.
+gestor → etapa 2 (+ conversa do gestor) → etapa 3 (+ validação do gestor) → Análise da Aurora por pessoa. Cada passo
+lê os pendentes no People, chama a IA por invocação direta (`ia.manager.reading`, `ia.facet.rubric_score` com `stage`
+e `ia.result.analysis`) e grava no People.
+
+Análise da Aurora (`analise`, `docs/plan-resultados-v4.md` D-05): parte da mesma geração em segundo plano da nota,
+feita quando o período de coleta do ciclo fecha (que é também a liberação dos resultados); não depende de alguém
+abrir a tela de resultado. Com `cycle_id`, pede ao People para enfileirar as análises ausentes ou vencidas
+do ciclo e gera as da fila; sem `cycle_id` não há como saber os ciclos (os resumos das etapas não trazem o ciclo e o
+People não lista ciclos), então só consome a fila que já existe. Regra de disparo `all_done`: roda mesmo quando um
+passo anterior não teve o que fazer ou falhou, porque a nota já gravada (a da etapa 1 basta) é entrada válida. Com um
+passo anterior em falha, o aviso de falha daquele passo sai normalmente e a execução termina verde se a análise passar.
 
 Agenda: só disparo manual por enquanto. O gatilho pelo Dataset da etapa 1 rodaria no modo real mesmo depois de um
 `dry_run` da etapa 1, porque o Dataset não carrega os parâmetros. É uma DAG irmã (e não tasks novas na DAG da etapa
@@ -31,9 +40,9 @@ from airflow.models.param import Param  # noqa: E402
 
 FACET_RUBRIC_SCORE_DATASET = Dataset("aurora://people/facet_rubric_score")
 FACET_RUBRIC_STAGES_DATASET = Dataset("aurora://people/facet_rubric_stages")
-TASKS = ("ler_gestor", "etapa_2", "etapa_3")
+TASKS = ("ler_gestor", "etapa_2", "etapa_3", "analise")
 # Nome do passo no resumo (XCom), igual ao que os resumos dos casos de uso usam.
-STEPS = {"ler_gestor": "manager_reading", "etapa_2": "stage_2", "etapa_3": "stage_3"}
+STEPS = {"ler_gestor": "manager_reading", "etapa_2": "stage_2", "etapa_3": "stage_3", "analise": "result_analysis"}
 
 
 def _contexto_execucao() -> dict:
@@ -66,6 +75,38 @@ def _n(resumo: dict, chave: str) -> int | str:
     return len(valor) if isinstance(valor, list) else "—"
 
 
+def _qtd(valor) -> int:
+    """Os passos da nota guardam listas de ids no resumo; a análise da Aurora guarda contagens."""
+    if isinstance(valor, list):
+        return len(valor)
+    return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
+
+
+def _linhas_analise(nome: str, resumo: dict | None) -> dict:
+    """Linhas do e-mail para a Análise da Aurora: só contagens, códigos e custo."""
+    if not isinstance(resumo, dict):
+        return {f"{nome}: situação": "sem resumo"}
+    if resumo.get("budget_exhausted"):
+        return {f"{nome}: situação": "não começou (teto de custo da execução atingido)"}
+    return {
+        f"{nome}: enfileiramento": resumo.get("enqueue_status", "—"),
+        f"{nome}: enfileiradas agora": resumo.get("enqueued", "—"),
+        f"{nome}: já pendentes": resumo.get("already_pending", "—"),
+        f"{nome}: já em dia": resumo.get("already_fresh", "—"),
+        f"{nome}: não elegíveis ao enfileirar": resumo.get("enqueue_not_eligible", "—"),
+        f"{nome}: pedidos pendentes na fila": resumo.get("pending_total", "—"),
+        f"{nome}: listados": resumo.get("listed", "—"),
+        f"{nome}: geradas": resumo.get("generated", "—"),
+        f"{nome}: falhas gravadas (a IA não gerou)": resumo.get("failed", "—"),
+        f"{nome}: motivos de falha": resumo.get("failure_reasons") or "—",
+        f"{nome}: ignorados (não elegível)": resumo.get("skipped", "—"),
+        f"{nome}: não iniciados (teto de custo)": resumo.get("not_reached", "—"),
+        f"{nome}: com erro (voltam na próxima)": resumo.get("errors", "—"),
+        f"{nome}: chamadas à IA": resumo.get("llm_calls", "—"),
+        f"{nome}: custo estimado (US$)": resumo.get("estimated_cost_usd", "—"),
+    }
+
+
 def _linhas_passo(nome: str, resumo: dict | None) -> dict:
     if not isinstance(resumo, dict):
         return {f"{nome}: situação": "sem resumo"}
@@ -96,7 +137,7 @@ def _linhas_passo(nome: str, resumo: dict | None) -> dict:
 
 
 def _avisar(context: dict, status: str) -> None:
-    """Callback: e-mail SES para o time (data_aurora_notify_*). Sucesso só no fim (etapa 3), com os três passos;
+    """Callback: e-mail SES para o time (data_aurora_notify_*). Sucesso só no fim (análise), com os quatro passos;
     falha em qualquer passo, depois da última tentativa. Nunca falha a task."""
     try:
         from data_aurora.container import build_notifier
@@ -119,8 +160,9 @@ def _avisar(context: dict, status: str) -> None:
                 "Chamadas ao LLM (estimadas, total)": totais["llm_calls"],
                 "Custo estimado (US$, total)": totais["estimated_cost_usd"],
             }
-            for nome, resumo in zip(("Leitura do gestor", "Etapa 2", "Etapa 3"), resumos, strict=True):
+            for nome, resumo in zip(("Leitura do gestor", "Etapa 2", "Etapa 3"), resumos[:3], strict=True):
                 linhas.update(_linhas_passo(nome, resumo))
+            linhas.update(_linhas_analise("Análise da Aurora", resumos[3]))
         report = run_report_from_context(context, status, load_settings().airflow_base_url, linhas)
         build_notifier().execute(report, changed=changed)
     except Exception as exc:  # noqa: BLE001
@@ -157,7 +199,7 @@ def _params(params: dict | None) -> tuple[str | None, bool, int, float]:
 
 
 def _rodar(task_id: str, params: dict | None, passo) -> dict:
-    """Corpo comum dos três passos: log de execução, teto que sobrou, chamada do caso de uso, resumo."""
+    """Corpo comum dos passos: log de execução, teto que sobrou, chamada do caso de uso, resumo."""
     from airflow.exceptions import AirflowFailException
 
     from data_aurora.people.services.facet_rubric_stages import budget_exhausted_summary, remaining_budget
@@ -181,19 +223,21 @@ def _rodar(task_id: str, params: dict | None, passo) -> dict:
         raise AirflowFailException(f"Configuração: {exc}") from exc
     resumo["max_cost_usd"] = teto_execucao
     log_event(logger, "resumo", passo=task_id, pendentes=resumo.get("pending_total"),
-              listadas=len(resumo.get("listed") or []),
-              gravadas=sum(len(resumo.get(k) or []) for k in ("created", "replaced", "merged")),
-              sem_mudanca=len(resumo.get("unchanged") or []), conflitos=len(resumo.get("conflicts") or []),
-              ignoradas=len(resumo.get("skipped") or []), nao_iniciadas=len(resumo.get("not_reached") or []),
-              erros=len(resumo.get("errors") or []), chamadas_llm=resumo.get("llm_calls"),
+              listadas=_qtd(resumo.get("listed")),
+              gravadas=sum(_qtd(resumo.get(k)) for k in ("created", "replaced", "merged", "generated", "failed")),
+              sem_mudanca=_qtd(resumo.get("unchanged")), conflitos=_qtd(resumo.get("conflicts")),
+              ignoradas=_qtd(resumo.get("skipped")), nao_iniciadas=_qtd(resumo.get("not_reached")),
+              erros=_qtd(resumo.get("errors")), chamadas_llm=resumo.get("llm_calls"),
               custo_estimado_usd=resumo.get("estimated_cost_usd"), teto_custo_passo_usd=teto,
-              dry_run=resumo.get("dry_run"), conversas_com_erro=resumo.get("errors") or None)
+              dry_run=resumo.get("dry_run"), enfileiramento=resumo.get("enqueue_status"),
+              enfileiradas=resumo.get("enqueued"),
+              conversas_com_erro=(resumo.get("errors") or None) if isinstance(resumo.get("errors"), list) else None)
     return resumo
 
 
 @dag(
     dag_id="people_generate_facet_rubric_stages",
-    description="Nota por faceta em três etapas: leitura da conversa do gestor, etapa 2 e etapa 3 (People + IA)",
+    description="Nota por faceta em três etapas (leitura do gestor, etapa 2, etapa 3) e Análise da Aurora por pessoa",
     # Só disparo manual por enquanto: o gatilho por Dataset rodaria no modo real mesmo depois de um `dry_run` da
     # etapa 1 (o Dataset não carrega os parâmetros). Religar o encadeamento quando isso estiver resolvido.
     schedule=None,
@@ -209,7 +253,7 @@ def _rodar(task_id: str, params: dict | None, passo) -> dict:
                         description="Máximo de conversas por passo nesta execução"),
         "teto_custo_usd": Param(
             10.0, type="number", exclusiveMinimum=0, maximum=200,
-            description="Teto da execução inteira (os três passos; US$ 0,05 por chamada ao LLM)",
+            description="Teto da execução inteira (todos os passos; US$ 0,05 por chamada da nota, 0,15 por análise)",
         ),
     },
     tags=["data-aurora", "people", "ia", "nota", "avaliador-rubrica", "tres-etapas"],
@@ -242,11 +286,25 @@ def people_generate_facet_rubric_stages():
     def etapa_2(params: dict | None = None) -> dict:
         return _rodar("etapa_2", params, _etapa(2))
 
-    @task(outlets=[FACET_RUBRIC_STAGES_DATASET], on_success_callback=_avisar_sucesso)
+    @task(outlets=[FACET_RUBRIC_STAGES_DATASET])
     def etapa_3(params: dict | None = None) -> dict:
         return _rodar("etapa_3", params, _etapa(3))
 
-    ler_gestor() >> etapa_2() >> etapa_3()
+    # `all_done`: a análise roda mesmo com passo anterior sem trabalho ou em falha (a nota já gravada é entrada
+    # válida). O teto é o que sobrou dos passos que deixaram resumo.
+    @task(trigger_rule="all_done", on_success_callback=_avisar_sucesso)
+    def analise(params: dict | None = None) -> dict:
+        def passo(*, cycle_id, limit, max_cost_usd, dry_run):
+            from data_aurora.container import build_container
+            from data_aurora.people.services.generate_result_analysis import result_analysis_summary
+
+            result = build_container().generate_result_analysis.execute(
+                cycle_id=cycle_id, limit=limit, max_cost_usd=max_cost_usd, dry_run=dry_run)
+            return result_analysis_summary(result, cycle_id, max_cost_usd)
+
+        return _rodar("analise", params, passo)
+
+    ler_gestor() >> etapa_2() >> etapa_3() >> analise()
 
 
 people_generate_facet_rubric_stages()

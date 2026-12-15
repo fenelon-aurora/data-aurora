@@ -62,3 +62,19 @@ def test_container_monta_a_leitura_do_gestor_pela_mesma_lambda(monkeypatch):
     ia = container.generate_manager_reading._reader
     assert ia._manager_reading_invoker._event == EVENT_MANAGER_READING
     assert ia._manager_reading_invoker._function_name == "worker-dev"
+
+
+def test_container_monta_a_analise_da_aurora_pela_mesma_lambda(monkeypatch):
+    from data_aurora.ia.adapters.ia_lambda import EVENT_RESULT_ANALYSIS
+
+    monkeypatch.setenv("PEOPLE_API_URL", "https://people.example/api/v1")
+    container = build_container()
+    # Sem a Lambda configurada, a análise vai pela rota HTTP.
+    assert container.generate_result_analysis._analyst._result_analysis_invoker is None
+    monkeypatch.setenv("IA_RUBRIC_SCORE_LAMBDA", "worker-dev")
+    load_settings.cache_clear()
+    ia = build_container().generate_result_analysis._analyst
+    assert ia._result_analysis_invoker._event == EVENT_RESULT_ANALYSIS
+    assert ia._result_analysis_invoker._function_name == "worker-dev"
+    # Os outros invocadores não mudam de evento.
+    assert ia._rubric_invoker._event == "ia.facet.rubric_score"

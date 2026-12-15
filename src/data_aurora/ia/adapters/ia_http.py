@@ -31,6 +31,8 @@ FACET_RUBRIC_SCORE_PATH = "/api/v1/ia/internal/facet-rubric-score"
 # está no contrato: segue o padrão das outras (`.../version`), para o People listar os pendentes por `readingVersion`.
 MANAGER_READING_VERSION_PATH = "/api/v1/ia/internal/manager-reading/version"
 MANAGER_READING_PATH = "/api/v1/ia/internal/manager-reading"
+# Análise da Aurora sobre o resultado (people-aurora `docs/contrato-resultados-v4.md` §3.5).
+RESULT_ANALYSIS_PATH = "/api/v1/ia/internal/result-analysis"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -65,10 +67,12 @@ class IaHttpAdapter:
         session: requests.Session | None = None,
         rubric_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         manager_reading_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        result_analysis_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
         # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
         self._rubric_invoker = rubric_invoker
         self._manager_reading_invoker = manager_reading_invoker
+        self._result_analysis_invoker = result_analysis_invoker
         self._base_url_source = base_url
         self._service_key = service_key
         self._timeout = timeout_seconds
@@ -206,6 +210,23 @@ class IaHttpAdapter:
         path = MANAGER_READING_PATH
         if self._manager_reading_invoker is not None:
             status, saida = self._manager_reading_invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status = resp.status_code
+            if status == 200:
+                return _json(resp, path)
+            code, saida = _error_code(resp), {}
+        if status == 200:
+            return saida
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    def result_analysis(self, body: dict) -> dict:
+        """Análise da Aurora por pessoa (`AnalysisInput` → `ResultAnalysis`, status `ready` ou `failed`). Pela Lambda
+        de worker (evento `ia.result.analysis`) quando configurada, senão pela rota HTTP (corte em 24 s)."""
+        path = RESULT_ANALYSIS_PATH
+        if self._result_analysis_invoker is not None:
+            status, saida = self._result_analysis_invoker(body)
             code = str(saida.get("code") or "")
         else:
             resp = self._call("POST", path, json=body)

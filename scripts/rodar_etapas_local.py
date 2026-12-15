@@ -1,4 +1,4 @@
-"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota.
+"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota → Análise da Aurora.
 
 Para testar em dev, onde não há Airflow. Usa os mesmos casos de uso das DAGs e a mesma configuração por variável
 de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
@@ -8,6 +8,13 @@ Exemplo (dev, só contar):
     DATA_ENVIRONMENT=dev PEOPLE_API_URL=... IA_API_URL=... AWS_PROFILE=... \
     IA_RUBRIC_SCORE_LAMBDA=service-lb-ia-pa2-worker-dev \
         python scripts/rodar_etapas_local.py --cycle-id <uuid>
+
+O passo `analise` gera a Análise da Aurora por pessoa, parte da mesma geração em segundo plano da nota (feita quando
+a coleta do ciclo fecha; não é sob demanda). Com `--executar`, primeiro pede ao People para enfileirar as
+análises ausentes ou vencidas do ciclo e depois gera as da fila; sem `--executar` nada é enfileirado e a contagem é só
+do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restringe a execução a algumas pessoas e só
+vale para esse passo: com ele, é preciso passar `--passos analise`.
+Desse passo saem só contagens e custo estimado (US$ 0,15 por pessoa, nunca medido).
 """
 from __future__ import annotations
 
@@ -18,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3")
+PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
 
 
 def main() -> int:
@@ -27,6 +34,8 @@ def main() -> int:
     p.add_argument("--passos", default=",".join(PASSOS), help=f"lista separada por vírgula, entre {PASSOS}")
     p.add_argument("--limite", type=int, default=20, help="máximo de conversas por passo")
     p.add_argument("--teto-custo-usd", type=float, default=2.0, help="teto de custo da execução inteira")
+    p.add_argument("--user-ids", default="",
+                   help="ids de pessoas separados por vírgula; só para o passo analise (exige --passos analise)")
     p.add_argument("--executar", action="store_true", help="chama o modelo e grava; sem isto, só conta")
     args = p.parse_args()
 
@@ -39,6 +48,12 @@ def main() -> int:
         print(f"Passo desconhecido. Use: {PASSOS}")
         return 2
 
+    user_ids = [x.strip() for x in args.user_ids.split(",") if x.strip()]
+    if user_ids and pedidos != ["analise"]:
+        # Os outros passos não filtram por pessoa: rodariam no ciclo inteiro.
+        print("Recusado: --user-ids só vale para o passo analise. Use --passos analise.")
+        return 2
+
     if args.executar and not os.environ.get("IA_RUBRIC_SCORE_LAMBDA", "").strip():
         # Pela rota HTTP a IA tem 24 s por conversa e as facetas que não cabem voltam em erro por prazo.
         print("Recusado: para executar, defina IA_RUBRIC_SCORE_LAMBDA (ex.: service-lb-ia-pa2-worker-dev).")
@@ -46,6 +61,7 @@ def main() -> int:
 
     from data_aurora.container import build_container
     from data_aurora.people.services.facet_rubric_stages import manager_reading_summary, stage_summary
+    from data_aurora.people.services.generate_result_analysis import result_analysis_summary
 
     container = build_container()
     dry_run = not args.executar
@@ -63,6 +79,10 @@ def main() -> int:
                       "listed": list(r.listed), "created": list(r.created), "replaced": list(r.replaced),
                       "unchanged": list(r.unchanged), "conflicts": list(r.conflicts), "skipped": list(r.skipped),
                       "errors": list(r.errors), "dry_run": r.dry_run}
+        elif passo == "analise":
+            # Só contagens: nada de texto de análise, de entrada, nome ou e-mail.
+            resumo = result_analysis_summary(
+                container.generate_result_analysis.execute(**comum, user_ids=user_ids), args.cycle_id, teto)
         elif passo == "ler_gestor":
             resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)
         else:

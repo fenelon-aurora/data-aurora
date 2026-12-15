@@ -18,7 +18,7 @@ def test_dags_carregam_sem_erro():
     assert {
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
         "people_generate_facet_evidence", "people_generate_facet_score", "people_generate_facet_rubric_score",
-        "people_generate_facet_rubric_stages",
+        "people_generate_facet_rubric_stages", "people_generate_result_analysis",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -84,12 +84,33 @@ def test_dag_das_tres_etapas():
     assert not dag.dataset_triggers
     assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
     assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
-    ler, etapa_2, etapa_3 = (dag.get_task(t) for t in ("ler_gestor", "etapa_2", "etapa_3"))
+    ler, etapa_2, etapa_3, analise = (dag.get_task(t) for t in ("ler_gestor", "etapa_2", "etapa_3", "analise"))
     assert ler.downstream_task_ids == {"etapa_2"} and etapa_2.downstream_task_ids == {"etapa_3"}
-    for tarefa in (ler, etapa_2, etapa_3):
+    assert etapa_3.downstream_task_ids == {"analise"} and not analise.downstream_task_ids
+    for tarefa in (ler, etapa_2, etapa_3, analise):
         assert tarefa.on_failure_callback and tarefa.retries == 1
-    # Um e-mail de sucesso por execução, no fim, com os três passos.
-    assert etapa_3.on_success_callback and not ler.on_success_callback and not etapa_2.on_success_callback
+    # A análise roda mesmo com passo anterior sem trabalho ou em falha: a nota já gravada é entrada válida.
+    assert analise.trigger_rule == "all_done" and etapa_3.trigger_rule == "all_success"
+    # Um e-mail de sucesso por execução, no fim (análise), com os quatro passos.
+    assert analise.on_success_callback
+    assert not ler.on_success_callback and not etapa_2.on_success_callback and not etapa_3.on_success_callback
     assert [d.uri for d in etapa_3.outlets] == ["aurora://people/facet_rubric_stages"]
     # A DAG da etapa 1 não muda.
     assert bag.get_dag("people_generate_facet_rubric_score").task_ids == ["gerar"]
+
+
+def test_dag_da_analise_da_aurora():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_generate_result_analysis")
+    # Só disparo manual: nenhum Dataset avisa de um pedido novo e o custo por análise ainda não foi medido.
+    assert not dag.dataset_triggers
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    assert dag.params.dump() == {
+        "cycle_id": None, "user_ids": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
+    assert dag.task_ids == ["gerar"]
+    tarefa = dag.get_task("gerar")
+    assert tarefa.on_failure_callback and tarefa.on_success_callback
+    assert tarefa.retries == 1
+    assert [d.uri for d in tarefa.outlets] == ["aurora://people/result_analysis"]

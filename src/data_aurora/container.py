@@ -4,13 +4,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
-from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING, IaRubricLambdaInvoker
+from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING, EVENT_RESULT_ANALYSIS, IaRubricLambdaInvoker
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
+from data_aurora.people.services.generate_result_analysis import GenerateResultAnalysis
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
@@ -33,6 +34,7 @@ class Container:
     generate_facet_score: GenerateFacetScore
     generate_facet_rubric_score: GenerateFacetRubricScore
     generate_manager_reading: GenerateManagerReading
+    generate_result_analysis: GenerateResultAnalysis
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -74,8 +76,14 @@ def build_container(settings: Settings | None = None) -> Container:
             IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region, event=EVENT_MANAGER_READING)
             if settings.ia_rubric_score_lambda else None
         )
+        # A análise da Aurora também: o `worker_handler` da IA atende `ia.result.analysis` na mesma função.
+        result_analysis_invoker = (
+            IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region, event=EVENT_RESULT_ANALYSIS)
+            if settings.ia_rubric_score_lambda else None
+        )
         ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker,
-                           manager_reading_invoker=manager_reading_invoker)
+                           manager_reading_invoker=manager_reading_invoker,
+                           result_analysis_invoker=result_analysis_invoker)
         container = Container(
             settings=settings,
             healthcheck=HealthCheck([people]),
@@ -85,6 +93,7 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_facet_score=GenerateFacetScore(people, ia),
             generate_facet_rubric_score=GenerateFacetRubricScore(people, ia),
             generate_manager_reading=GenerateManagerReading(people, ia),
+            generate_result_analysis=GenerateResultAnalysis(people, ia),
         )
         logger.info("Completed build_container")
         return container

@@ -6,14 +6,17 @@ from typing import Protocol
 from data_aurora.people.domain.entities import (
     CloseExpiredResult,
     DeadlineRemindersResult,
+    EnqueueResultAnalysesResult,
     FacetEvidenceInput,
     PendingFacetEvidence,
     PendingFacetRubricScore,
     PendingFacetScore,
     PendingManagerReading,
+    PendingResultAnalysis,
     SaveFacetEvidenceResult,
     SaveFacetRubricResult,
     SaveManagerReadingResult,
+    SaveResultAnalysisResult,
 )
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion, ServiceHealth
 
@@ -111,3 +114,24 @@ class ManagerReaderPort(Protocol):
     def manager_reading_version(self) -> str: ...
 
     def manager_reading(self, body: dict) -> dict: ...
+
+
+class ResultAnalysisPeoplePort(Protocol):
+    """Rotas internas da análise da Aurora (people-aurora `docs/contrato-resultados-v4.md` §3.3). A fila não filtra
+    por ciclo nem por pessoa. A entrada usa `FacetEvidenceInput` (corpo opaco; `reason` quando não é elegível)."""
+
+    def enqueue_result_analyses(
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = ()
+    ) -> EnqueueResultAnalysesResult: ...
+
+    def list_pending_result_analyses(self, *, limit: int = 50) -> tuple[PendingResultAnalysis, ...]: ...
+
+    def get_result_analysis_input(self, pending: PendingResultAnalysis) -> FacetEvidenceInput: ...
+
+    def save_result_analysis(self, cycle_id: str, body: dict) -> SaveResultAnalysisResult: ...
+
+
+class ResultAnalystPort(Protocol):
+    """Quem escreve a análise (a IA, por invocação direta `ia.result.analysis` ou HTTP)."""
+
+    def result_analysis(self, body: dict) -> dict: ...

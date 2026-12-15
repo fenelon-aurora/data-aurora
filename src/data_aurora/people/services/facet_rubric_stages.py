@@ -90,13 +90,20 @@ def stage_summary(result: GenerateFacetRubricScoreResult, cycle_id: str | None, 
     }
 
 
+def count_of(value: object) -> int:
+    """Quantidade de um campo do resumo: os passos da nota guardam listas de ids; a análise da Aurora, contagens."""
+    if isinstance(value, (list, tuple)):
+        return len(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def run_totals(summaries: Iterable[dict | None]) -> dict:
-    """Totais da execução (os três passos) para o e-mail e a linha final do log."""
+    """Totais da execução (todos os passos) para o e-mail e a linha final do log."""
     resumos = [r for r in summaries if isinstance(r, dict)]
     return {
         "llm_calls": sum(int(r.get("llm_calls") or 0) for r in resumos),
         "estimated_cost_usd": round(sum(float(r.get("estimated_cost_usd") or 0.0) for r in resumos), 2),
         "changed": any(bool(r.get("changed")) for r in resumos),
-        "errors": sum(len(r.get("errors") or []) for r in resumos),
+        "errors": sum(count_of(r.get("errors")) for r in resumos),
         "budget_exhausted": any(bool(r.get("budget_exhausted") or r.get("not_reached")) for r in resumos),
     }

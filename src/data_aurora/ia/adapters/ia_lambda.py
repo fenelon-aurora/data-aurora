@@ -18,6 +18,8 @@ SERVICE = "ia"
 EVENT_FACET_RUBRIC_SCORE = "ia.facet.rubric_score"
 # Leitura da conversa do gestor (ia-aurora `docs/contracts/facet-rubric-score-stages.md` §2.2).
 EVENT_MANAGER_READING = "ia.manager.reading"
+# Análise da Aurora por pessoa (people-aurora `docs/contrato-resultados-v4.md` §3.5): mesma Lambda de worker.
+EVENT_RESULT_ANALYSIS = "ia.result.analysis"
 READ_TIMEOUT_SECONDS = 310.0
 
 

@@ -15,23 +15,29 @@ from urllib.parse import quote, urlparse
 import requests
 
 from data_aurora.people.domain.entities import (
+    ENQUEUE_DONE,
+    ENQUEUE_ROUTE_UNAVAILABLE,
     MANAGER_READING_SAVE_ACTIONS,
+    RESULT_ANALYSIS_STATUSES,
     RUBRIC_PENDING_REASONS,
     RUBRIC_SAVE_ACTIONS,
     SAVE_ACTIONS,
     CloseExpiredResult,
     DeadlineReminderCycle,
     DeadlineRemindersResult,
+    EnqueueResultAnalysesResult,
     FacetEvidenceInput,
     PendingConversation,
     PendingFacetEvidence,
     PendingFacetRubricScore,
     PendingFacetScore,
     PendingManagerReading,
+    PendingResultAnalysis,
     PendingRubricConversation,
     SaveFacetEvidenceResult,
     SaveFacetRubricResult,
     SaveManagerReadingResult,
+    SaveResultAnalysisResult,
 )
 from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.shared.domain.errors import UpstreamError
@@ -57,6 +63,16 @@ FACET_RUBRIC_SAVE_PATH = "/internal/conversations/{id}/facet-rubric-score"
 MANAGER_READING_PENDING_PATH = "/internal/manager-readings/pending"
 MANAGER_READING_INPUT_PATH = "/internal/conversations/{id}/manager-reading-input"
 MANAGER_READING_SAVE_PATH = "/internal/conversations/{id}/manager-reading"
+# Análise da Aurora sobre o resultado (people-aurora `docs/contrato-resultados-v4.md` §3.3). `{id}` é o ciclo.
+RESULT_ANALYSIS_PENDING_PATH = "/internal/result-analyses/pending"
+RESULT_ANALYSIS_INPUT_PATH = "/internal/cycles/{id}/result-analysis-input"
+RESULT_ANALYSIS_SAVE_PATH = "/internal/cycles/{id}/result-analyses"
+RESULT_ANALYSIS_ENQUEUE_PATH = "/internal/cycles/{id}/result-analyses/enqueue"
+# People sem a rota de enfileirar publicada (ou ciclo inexistente): a esteira segue com o que já está na fila.
+_ENQUEUE_UNAVAILABLE_STATUSES = (404, 405, 501)
+# A entrada não é elegível: ciclo, perfil-alvo, participação ou resultado oficial ausente (404), visão sem
+# entrada montada (501) ou 409 (a rota não usa hoje; aceito por ser o código das outras rotas internas).
+_RESULT_ANALYSIS_NOT_ELIGIBLE = {404: "not_found", 409: "not_eligible", 501: "not_implemented"}
 
 
 def _conversation_path(template: str, conversation_id: str) -> str:
@@ -419,3 +435,82 @@ class PeopleHttpAdapter:
         if action not in MANAGER_READING_SAVE_ACTIONS:
             raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
         return SaveManagerReadingResult(action, rows=int(result.get("rows") or 0))
+
+    def enqueue_result_analyses(
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = ()
+    ) -> EnqueueResultAnalysesResult:
+        """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
+        ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
+        path = _conversation_path(RESULT_ANALYSIS_ENQUEUE_PATH, cycle_id)
+        resp = self._request("POST", path, json={"userIds": list(user_ids)} if user_ids else {})
+        if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
+            log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,
+                      situacao=ENQUEUE_ROUTE_UNAVAILABLE, status=resp.status_code)
+            return EnqueueResultAnalysesResult(ENQUEUE_ROUTE_UNAVAILABLE)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+
+        def n(chave: str) -> int:
+            valor = body.get(chave)
+            return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
+
+        return EnqueueResultAnalysesResult(
+            ENQUEUE_DONE, enqueued=n("enqueued"), already_pending=n("alreadyPending"),
+            already_fresh=n("alreadyFresh"), not_eligible=n("notEligible"), failed_kept=n("failedKept"),
+            total=n("total"),
+        )
+
+    def list_pending_result_analyses(self, *, limit: int = 50) -> tuple[PendingResultAnalysis, ...]:
+        """Pedidos pendentes, mais antigos primeiro. A rota só aceita `limit` (não filtra por ciclo nem pessoa)."""
+        path = RESULT_ANALYSIS_PENDING_PATH
+        resp = self._request("GET", path, params={"limit": int(limit)})
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise UpstreamError(SERVICE, f"{path} resposta não é JSON", resp.status_code) from exc
+        if not isinstance(body, list):
+            raise UpstreamError(SERVICE, f"{path} resposta não é uma lista JSON", resp.status_code)
+        return tuple(
+            PendingResultAnalysis(
+                cycle_id=str(i["cycleId"]),
+                view=str(i["view"]),
+                user_id=str(i.get("userId") or ""),
+                user_ids=tuple(str(u) for u in i.get("userIds") or []),
+                target_level=str(i.get("targetLevel") or ""),
+            )
+            for i in body
+            if isinstance(i, dict) and i.get("cycleId") and i.get("view")
+        )
+
+    def get_result_analysis_input(self, pending: PendingResultAnalysis) -> FacetEvidenceInput:
+        path = _conversation_path(RESULT_ANALYSIS_INPUT_PATH, pending.cycle_id)
+        params: dict[str, str] = {"view": pending.view}
+        if pending.user_id:
+            params["userId"] = pending.user_id
+        if pending.user_ids:
+            params["userIds"] = ",".join(pending.user_ids)
+        if pending.target_level:
+            params["targetLevel"] = pending.target_level
+        resp = self._request("GET", path, params=params)
+        if resp.status_code == 200:
+            return FacetEvidenceInput(pending.key, body=_json(resp, path))
+        if resp.status_code in _RESULT_ANALYSIS_NOT_ELIGIBLE:
+            reason = _error_code(resp) or _RESULT_ANALYSIS_NOT_ELIGIBLE[resp.status_code]
+            return FacetEvidenceInput(pending.key, reason=reason)
+        raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+
+    def save_result_analysis(self, cycle_id: str, body: dict) -> SaveResultAnalysisResult:
+        path = _conversation_path(RESULT_ANALYSIS_SAVE_PATH, cycle_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 404:
+            return SaveResultAnalysisResult("not_found")
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        saved = _json(resp, path)
+        status = str(saved.get("status") or "")
+        if status not in RESULT_ANALYSIS_STATUSES:
+            raise UpstreamError(SERVICE, f"{path} status desconhecido: {status[:40]}", resp.status_code)
+        return SaveResultAnalysisResult("saved", status=status, stale=bool(saved.get("stale")))
