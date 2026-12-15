@@ -1,4 +1,4 @@
-"""Roda fora do Airflow os passos das três etapas da nota: etapa 1 → leitura do gestor → etapa 2 → etapa 3.
+"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota.
 
 Para testar em dev, onde não há Airflow. Usa os mesmos casos de uso das DAGs e a mesma configuração por variável
 de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
@@ -6,6 +6,7 @@ preciso passar `--executar`. Não imprime texto de conversa: só ids, contagens,
 
 Exemplo (dev, só contar):
     DATA_ENVIRONMENT=dev PEOPLE_API_URL=... IA_API_URL=... AWS_PROFILE=... \
+    IA_RUBRIC_SCORE_LAMBDA=service-lb-ia-pa2-worker-dev \
         python scripts/rodar_etapas_local.py --cycle-id <uuid>
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-PASSOS = ("etapa_1", "ler_gestor", "etapa_2", "etapa_3")
+PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3")
 
 
 def main() -> int:
@@ -38,6 +39,11 @@ def main() -> int:
         print(f"Passo desconhecido. Use: {PASSOS}")
         return 2
 
+    if args.executar and not os.environ.get("IA_RUBRIC_SCORE_LAMBDA", "").strip():
+        # Pela rota HTTP a IA tem 24 s por conversa e as facetas que não cabem voltam em erro por prazo.
+        print("Recusado: para executar, defina IA_RUBRIC_SCORE_LAMBDA (ex.: service-lb-ia-pa2-worker-dev).")
+        return 2
+
     from data_aurora.container import build_container
     from data_aurora.people.services.facet_rubric_stages import manager_reading_summary, stage_summary
 
@@ -50,7 +56,14 @@ def main() -> int:
             print(json.dumps({"passo": passo, "situacao": "teto_de_custo_atingido"}, ensure_ascii=False))
             continue
         comum = dict(cycle_id=args.cycle_id, limit=args.limite, max_cost_usd=max(teto, 0.01), dry_run=dry_run)
-        if passo == "ler_gestor":
+        if passo == "evidencia":
+            # A extração não tem teto de custo próprio; o limite de conversas é o que segura o gasto.
+            r = container.generate_facet_evidence.execute(cycle_id=args.cycle_id, limit=args.limite, dry_run=dry_run)
+            resumo = {"extraction_version": r.extraction_version, "pending_total": r.pending_total,
+                      "listed": list(r.listed), "created": list(r.created), "replaced": list(r.replaced),
+                      "unchanged": list(r.unchanged), "conflicts": list(r.conflicts), "skipped": list(r.skipped),
+                      "errors": list(r.errors), "dry_run": r.dry_run}
+        elif passo == "ler_gestor":
             resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)
         else:
             etapa = int(passo[-1])
