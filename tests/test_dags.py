@@ -108,7 +108,8 @@ def test_dag_da_analise_da_aurora():
     assert not dag.dataset_triggers
     assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
     assert dag.params.dump() == {
-        "cycle_id": None, "user_ids": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
+        "cycle_id": None, "user_ids": None, "retry_failed": False, "dry_run": False, "limite": 20,
+        "teto_custo_usd": 10.0}
     assert dag.task_ids == ["gerar"]
     tarefa = dag.get_task("gerar")
     assert tarefa.on_failure_callback and tarefa.on_success_callback

@@ -14,6 +14,7 @@ a coleta do ciclo fecha; não é sob demanda). Com `--executar`, primeiro pede a
 análises ausentes ou vencidas do ciclo e depois gera as da fila; sem `--executar` nada é enfileirado e a contagem é só
 do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restringe a execução a algumas pessoas e só
 vale para esse passo: com ele, é preciso passar `--passos analise`.
+`--refazer-falhas` (só com `--passos analise` e `--executar`) reenfileira também as análises que falharam.
 Desse passo saem só contagens e custo estimado (US$ 0,15 por pessoa, nunca medido).
 """
 from __future__ import annotations
@@ -36,6 +37,8 @@ def main() -> int:
     p.add_argument("--teto-custo-usd", type=float, default=2.0, help="teto de custo da execução inteira")
     p.add_argument("--user-ids", default="",
                    help="ids de pessoas separados por vírgula; só para o passo analise (exige --passos analise)")
+    p.add_argument("--refazer-falhas", action="store_true",
+                   help="reenfileira também as análises que falharam; só com --passos analise e --executar")
     p.add_argument("--executar", action="store_true", help="chama o modelo e grava; sem isto, só conta")
     args = p.parse_args()
 
@@ -52,6 +55,11 @@ def main() -> int:
     if user_ids and pedidos != ["analise"]:
         # Os outros passos não filtram por pessoa: rodariam no ciclo inteiro.
         print("Recusado: --user-ids só vale para o passo analise. Use --passos analise.")
+        return 2
+
+    if args.refazer_falhas and (pedidos != ["analise"] or not args.executar):
+        # Refazer falhas é do enfileiramento da análise, que só acontece com --executar.
+        print("Recusado: --refazer-falhas só vale com --passos analise e --executar.")
         return 2
 
     if args.executar and not os.environ.get("IA_RUBRIC_SCORE_LAMBDA", "").strip():
@@ -82,7 +90,9 @@ def main() -> int:
         elif passo == "analise":
             # Só contagens: nada de texto de análise, de entrada, nome ou e-mail.
             resumo = result_analysis_summary(
-                container.generate_result_analysis.execute(**comum, user_ids=user_ids), args.cycle_id, teto)
+                container.generate_result_analysis.execute(**comum, user_ids=user_ids,
+                                                           retry_failed=args.refazer_falhas),
+                args.cycle_id, teto)
         elif passo == "ler_gestor":
             resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)
         else:

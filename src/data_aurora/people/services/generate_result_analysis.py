@@ -86,6 +86,7 @@ class GenerateResultAnalysis:
         limit: int = DEFAULT_LIMIT,
         max_cost_usd: float = DEFAULT_MAX_COST_USD,
         dry_run: bool = False,
+        retry_failed: bool = False,
     ) -> GenerateResultAnalysisResult:
         if not 1 <= int(limit) <= MAX_LIMIT:
             raise ValueError(f"limite deve estar entre 1 e {MAX_LIMIT}")
@@ -95,7 +96,8 @@ class GenerateResultAnalysis:
         pessoas = _clean_ids(user_ids)
         with etapa(logger, "generate_result_analysis", ciclo_id=cycle_id, pessoas_filtradas=len(pessoas),
                    limite=limit, teto_custo_usd=max_cost_usd, dry_run=dry_run) as fim:
-            enfileiramento = self._enqueue(cycle_id, pessoas, dry_run)
+            retry_failed = bool(retry_failed)
+            enfileiramento = self._enqueue(cycle_id, pessoas, dry_run, retry_failed)
             fila = self._people.list_pending_result_analyses(limit=QUEUE_READ_LIMIT)
             truncada = len(fila) >= QUEUE_READ_LIMIT
             do_escopo = [
@@ -115,7 +117,7 @@ class GenerateResultAnalysis:
                            custo_previsto_usd=previsto, enfileiramento=enfileiramento.status)
                 return GenerateResultAnalysisResult(len(fila), truncada, listed, skipped=sem_entrada,
                                                     projected_cost_usd=previsto, dry_run=True,
-                                                    enqueue=enfileiramento)
+                                                    enqueue=enfileiramento, retry_failed=retry_failed)
 
             buckets: dict[str, list[str]] = {k: [] for k in _BUCKETS}
             not_reached: list[str] = []
@@ -142,6 +144,7 @@ class GenerateResultAnalysis:
                 ready=tuple(buckets["ready"]), failed=tuple(buckets["failed"]), skipped=tuple(buckets["skipped"]),
                 errors=tuple(buckets["error"]), not_reached=tuple(not_reached), stale=tuple(stale),
                 failure_reasons=motivos, llm_calls=calls, estimated_cost_usd=cost, enqueue=enfileiramento,
+                retry_failed=retry_failed,
             )
             fim.update(enfileiramento=enfileiramento.status, enfileiradas=enfileiramento.enqueued,
                        pendentes=len(fila), listadas=len(listed), geradas=len(result.ready),
@@ -153,8 +156,11 @@ class GenerateResultAnalysis:
                 raise UpstreamError("result_analysis", f"todos os {started} pedidos falharam")
             return result
 
-    def _enqueue(self, cycle_id: str | None, pessoas: frozenset[str], dry_run: bool) -> EnqueueResultAnalysesResult:
-        """Enfileira as análises ausentes ou vencidas do ciclo. Nunca derruba a execução, salvo chave recusada."""
+    def _enqueue(
+        self, cycle_id: str | None, pessoas: frozenset[str], dry_run: bool, retry_failed: bool = False
+    ) -> EnqueueResultAnalysesResult:
+        """Enfileira as análises ausentes ou vencidas do ciclo (e as `failed`, com `retry_failed`). Nunca derruba a
+        execução, salvo chave recusada."""
         if dry_run:
             # Enfileirar escreve no People: em `dry_run` a contagem é só do que já está na fila.
             log_event(logger, "generate_result_analysis.enfileirar", situacao=ENQUEUE_SKIPPED_DRY_RUN)
@@ -164,7 +170,8 @@ class GenerateResultAnalysis:
                       situacao=ENQUEUE_SKIPPED_NO_CYCLE)
             return EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE)
         try:
-            r = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)))
+            r = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)),
+                                                     retry_failed=retry_failed)
         except UpstreamError as exc:
             if exc.status in _AUTH_STATUSES:
                 raise
@@ -173,7 +180,8 @@ class GenerateResultAnalysis:
             return EnqueueResultAnalysesResult(ENQUEUE_FAILED)
         log_event(logger, "generate_result_analysis.enfileirar",
                   logging.INFO if r.status == ENQUEUE_DONE else logging.WARNING, ciclo_id=cycle_id,
-                  situacao=r.status, enfileiradas=r.enqueued, ja_pendentes=r.already_pending,
+                  situacao=r.status, refazer_falhas=retry_failed,
+                  enfileiradas=r.enqueued, ja_pendentes=r.already_pending,
                   ja_em_dia=r.already_fresh, nao_elegiveis=r.not_eligible, falhas_mantidas=r.failed_kept,
                   total=r.total)
         return r
@@ -248,6 +256,7 @@ def result_analysis_summary(
         # Enfileiramento: `done` = o People marcou as análises ausentes ou vencidas do ciclo antes da leitura da fila.
         # Qualquer outro valor (`queue_only`) = a execução só viu o que já estava na fila.
         "enqueue_status": result.enqueue.status,
+        "retry_failed": result.retry_failed,
         "queue_only": result.enqueue.status != ENQUEUE_DONE,
         "enqueued": result.enqueue.enqueued,
         "already_pending": result.enqueue.already_pending,

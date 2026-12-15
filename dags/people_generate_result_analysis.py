@@ -68,6 +68,7 @@ def _avisar(context: dict, status: str) -> None:
             "Ciclo": resumo.get("cycle_id") or "todos",
             "Pessoas filtradas": resumo.get("user_ids_filter", "—"),
             "Enfileiramento": resumo.get("enqueue_status", "—"),
+            "Refazer falhas": resumo.get("retry_failed", "—"),
             "Enfileiradas agora": resumo.get("enqueued", "—"),
             "Já pendentes": resumo.get("already_pending", "—"),
             "Já em dia": resumo.get("already_fresh", "—"),
@@ -127,6 +128,8 @@ DEFAULT_ARGS = {
         "cycle_id": Param(None, type=["null", "string"], description="Só este ciclo (vazio: todos)"),
         "user_ids": Param(None, type=["null", "string"],
                           description="Só estas pessoas: ids separados por vírgula (vazio: todas)"),
+        "retry_failed": Param(False, type="boolean",
+                              description="Reenfileira também as análises que falharam (exige cycle_id)"),
         "dry_run": Param(False, type="boolean", description="Só lê a fila e conta os pedidos, sem chamar a IA"),
         "limite": Param(20, type="integer", minimum=1, maximum=500, description="Máximo de pedidos por execução"),
         "teto_custo_usd": Param(
@@ -148,9 +151,11 @@ def people_generate_result_analysis():
         cycle_id = str(params.get("cycle_id") or "").strip() or None
         user_ids = [u.strip() for u in str(params.get("user_ids") or "").split(",") if u.strip()]
         dry_run = bool(params.get("dry_run", False))
+        retry_failed = bool(params.get("retry_failed", False))
         limite = int(params.get("limite") or 20)
         teto = float(params.get("teto_custo_usd") or 10.0)
         log_execucao(logger, {**_contexto_execucao(), "ciclo_id": cycle_id, "pessoas_filtradas": len(user_ids),
+                              "refazer_falhas": retry_failed,
                               "dry_run": dry_run, "limite": limite, "teto_custo_usd": teto})
         from airflow.exceptions import AirflowFailException
 
@@ -158,14 +163,16 @@ def people_generate_result_analysis():
 
         try:
             result = build_container().generate_result_analysis.execute(
-                cycle_id=cycle_id, user_ids=user_ids, limit=limite, max_cost_usd=teto, dry_run=dry_run
+                cycle_id=cycle_id, user_ids=user_ids, limit=limite, max_cost_usd=teto, dry_run=dry_run,
+                retry_failed=retry_failed,
             )
         except ConfigError as exc:
             # Configuração não se corrige tentando de novo: falha já, sem retentativa, e avisa.
             log_event(logger, "falha_sem_retentativa", motivo="configuracao", mensagem=str(exc))
             raise AirflowFailException(f"Configuração: {exc}") from exc
         resumo = {**result_analysis_summary(result, cycle_id, teto), "user_ids_filter": len(user_ids)}
-        log_event(logger, "resumo", enfileiramento=resumo["enqueue_status"], enfileiradas=resumo["enqueued"],
+        log_event(logger, "resumo", refazer_falhas=resumo["retry_failed"],
+                  enfileiramento=resumo["enqueue_status"], enfileiradas=resumo["enqueued"],
                   pendentes=resumo["pending_total"], fila_truncada=resumo["queue_truncated"],
                   listados=resumo["listed"], geradas=resumo["generated"], falhas_gravadas=resumo["failed"],
                   motivos_de_falha=resumo["failure_reasons"], ignorados=resumo["skipped"],

@@ -58,9 +58,11 @@ class FakePeople:
         self.a_enfileirar: dict[str, list[str]] = {}
         self.enfileirar_devolve: EnqueueResultAnalysesResult | Exception | None = None
         self.enfileiramentos: list[tuple[str, tuple[str, ...]]] = []
+        self.refazer: list[bool] = []
         self.ordem: list[str] = []
 
-    def enqueue_result_analyses(self, cycle_id, *, user_ids=()):
+    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False):
+        self.refazer.append(retry_failed)
         self.enfileiramentos.append((cycle_id, tuple(user_ids)))
         self.ordem.append("enqueue")
         if isinstance(self.enfileirar_devolve, Exception):
@@ -254,6 +256,20 @@ def test_enfileira_o_ciclo_antes_de_ler_a_fila_sem_depender_da_tela():
     assert people.enfileiramentos[-1] == ("c1", ("u4", "u6")) and r2.ready == ("c1:u4", "c1:u6")
 
 
+def test_refazer_falhas_vai_para_o_enfileiramento_e_para_o_resumo():
+    people, ia = FakePeople([pedido("u1")]), FakeIa()
+    padrao = GenerateResultAnalysis(people, ia).execute(cycle_id="c1")
+    assert people.refazer == [False] and padrao.retry_failed is False
+    assert result_analysis_summary(padrao, "c1", 1.0)["retry_failed"] is False
+    people.fila = [pedido("u2")]
+    r = GenerateResultAnalysis(people, ia).execute(cycle_id="c1", retry_failed=True)
+    assert people.refazer == [False, True] and r.retry_failed is True and r.ready == ("c1:u2",)
+    assert result_analysis_summary(r, "c1", 1.0)["retry_failed"] is True
+    # Em dry_run nada é enfileirado, com ou sem o pedido de refazer.
+    GenerateResultAnalysis(people, ia).execute(cycle_id="c1", retry_failed=True, dry_run=True)
+    assert people.refazer == [False, True]
+
+
 def test_dry_run_e_execucao_sem_ciclo_nao_enfileiram():
     people, ia = FakePeople([pedido("u1")]), FakeIa()
     people.a_enfileirar["c1"] = ["u2"]
@@ -287,6 +303,7 @@ def test_adaptador_people_enfileirar():
         Resp(200, {"cycleId": "c1", "enqueued": 3, "alreadyPending": 1, "alreadyFresh": 4, "notEligible": 2,
                    "failedKept": 1, "total": 11}),
         Resp(200, {"enqueued": "x"}),
+        Resp(200, {}), Resp(200, {}),
         Resp(404, {"code": "not_found"}), Resp(405, {}), Resp(501, {}),
         Resp(500, {}),
     )
@@ -297,6 +314,10 @@ def test_adaptador_people_enfileirar():
     assert s.calls[0][2]["json"] == {} and s.calls[0][2]["headers"] == {"x-aurora-provisioner-key": "k"}
     assert p.enqueue_result_analyses("c1", user_ids=("u1", "u2")) == EnqueueResultAnalysesResult("done")
     assert s.calls[1][2]["json"] == {"userIds": ["u1", "u2"]}
+    assert p.enqueue_result_analyses("c1", user_ids=("u1",), retry_failed=True).status == "done"
+    assert s.calls[2][2]["json"] == {"userIds": ["u1"], "retryFailed": True}
+    assert p.enqueue_result_analyses("c1", retry_failed=True).status == "done"
+    assert s.calls[3][2]["json"] == {"retryFailed": True}
     for _ in range(3):  # rota ainda não publicada (ou ciclo inexistente): não levanta
         assert p.enqueue_result_analyses("c1").status == "route_unavailable"
     with pytest.raises(UpstreamError) as e:
@@ -470,7 +491,7 @@ def test_script_passo_analise_e_o_ultimo_e_so_conta_por_padrao(monkeypatch, caps
                                  "--user-ids", "u1, u2,", "--limite", "5")
     assert codigo == 0
     assert caso.chamadas == [{"cycle_id": "c1", "limit": 5, "max_cost_usd": 2.0, "dry_run": True,
-                              "user_ids": ["u1", "u2"]}]
+                              "user_ids": ["u1", "u2"], "retry_failed": False}]
     linhas = [json.loads(linha) for linha in saida.strip().splitlines()]
     passo = linhas[0]
     assert passo["passo"] == "analise" and passo["dry_run"] is True
@@ -523,7 +544,8 @@ def test_script_execucao_completa_do_ciclo_termina_na_analise_com_o_teto_que_sob
                                  outros=outros)
     assert codigo == 0 and ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3"]
     # A análise roda por último, no mesmo ciclo, sem filtro de pessoas, com o que sobrou do teto (2 - 3 x 0,5).
-    assert caso.chamadas == [{"cycle_id": "c1", "limit": 20, "max_cost_usd": 0.5, "dry_run": False, "user_ids": []}]
+    assert caso.chamadas == [{"cycle_id": "c1", "limit": 20, "max_cost_usd": 0.5, "dry_run": False, "user_ids": [],
+                              "retry_failed": False}]
     linhas = [json.loads(linha) for linha in saida.strip().splitlines()]
     assert [x.get("passo") for x in linhas[:-1]][-1] == "analise" and linhas[-1]["custo_estimado_usd"] == 1.8
     assert linhas[-2]["enqueue_status"] == "done" and linhas[-2]["enqueued"] == 2
@@ -538,6 +560,14 @@ def test_script_recusa_user_ids_com_outros_passos_e_executar_sem_lambda(monkeypa
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise", "--executar",
                                  lambda_nome="")
     assert codigo == 2 and caso.chamadas == [] and "IA_RUBRIC_SCORE_LAMBDA" in saida
+    # --refazer-falhas: só com o passo analise sozinho e com --executar.
+    for argv in (("--refazer-falhas",), ("--passos", "analise", "--refazer-falhas"),
+                 ("--passos", "etapa_3,analise", "--executar", "--refazer-falhas"), ("--executar", "--refazer-falhas")):
+        codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", *argv)
+        assert codigo == 2 and caso.chamadas == [] and "--refazer-falhas" in saida
+    codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise", "--executar",
+                                 "--refazer-falhas", "--user-ids", "u1")
+    assert codigo == 0 and caso.chamadas[0]["retry_failed"] is True and caso.chamadas[0]["user_ids"] == ["u1"]
     codigo, caso, _ = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise", ambiente="prod")
     assert codigo == 2 and caso.chamadas == []
 
@@ -550,7 +580,10 @@ def test_dag_da_analise_compila_e_tem_os_parametros():
     funcoes = {n.name for n in ast.walk(arvore) if isinstance(n, ast.FunctionDef)}
     assert {"people_generate_result_analysis", "gerar", "_avisar"} <= funcoes
     textos = {n.value for n in ast.walk(arvore) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-    assert {"people_generate_result_analysis", "cycle_id", "user_ids", "dry_run", "limite", "teto_custo_usd"} <= textos
+    assert {"people_generate_result_analysis", "cycle_id", "user_ids", "retry_failed", "dry_run", "limite",
+            "teto_custo_usd"} <= textos
+    # A esteira das notas nunca pede para refazer falhas.
+    assert "retry_failed" not in (RAIZ / "dags" / "people_generate_facet_rubric_stages.py").read_text(encoding="utf-8")
     assert "is_paused_upon_creation=True" in fonte and "schedule=None" in fonte
 
 

@@ -437,12 +437,17 @@ class PeopleHttpAdapter:
         return SaveManagerReadingResult(action, rows=int(result.get("rows") or 0))
 
     def enqueue_result_analyses(
-        self, cycle_id: str, *, user_ids: tuple[str, ...] = ()
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False
     ) -> EnqueueResultAnalysesResult:
         """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
         ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
         path = _conversation_path(RESULT_ANALYSIS_ENQUEUE_PATH, cycle_id)
-        resp = self._request("POST", path, json={"userIds": list(user_ids)} if user_ids else {})
+        # `retryFailed`: as análises `failed` voltam a `pending` mesmo com a mesma impressão digital. Só vai no
+        # corpo quando pedido (o padrão do People é false).
+        corpo: dict = {"userIds": list(user_ids)} if user_ids else {}
+        if retry_failed:
+            corpo["retryFailed"] = True
+        resp = self._request("POST", path, json=corpo)
         if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
             log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,
                       situacao=ENQUEUE_ROUTE_UNAVAILABLE, status=resp.status_code)

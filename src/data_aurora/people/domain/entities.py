@@ -381,6 +381,9 @@ class GenerateResultAnalysisResult:
     # estava na fila.
     enqueue: EnqueueResultAnalysesResult = field(
         default_factory=lambda: EnqueueResultAnalysesResult(ENQUEUE_SKIPPED_NO_CYCLE))
+    # Pedido de refazer as análises `failed` (`retryFailed` no enfileiramento); só tem efeito com `enqueue.status`
+    # `done`.
+    retry_failed: bool = False
 
     @property
     def processed(self) -> tuple[str, ...]:
