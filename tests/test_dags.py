@@ -18,7 +18,7 @@ def test_dags_carregam_sem_erro():
     assert {
         "data_aurora_healthcheck", "people_close_expired_collections", "people_send_deadline_reminders",
         "people_generate_facet_evidence", "people_generate_facet_score", "people_generate_facet_rubric_score",
-        "people_generate_facet_rubric_stages", "people_generate_result_analysis",
+        "people_generate_facet_rubric_stages", "people_generate_result_analysis", "people_generate_cycle_results",
     } <= set(bag.dag_ids)
     fechar = bag.get_dag("people_close_expired_collections")
     assert fechar.max_active_runs == 1 and fechar.catchup is False
@@ -37,7 +37,8 @@ def test_dag_de_evidencia_por_faceta():
 
     bag = DagBag(dag_folder=str(DAGS), include_examples=False)
     dag = bag.get_dag("people_generate_facet_evidence")
-    assert dag.schedule_interval == "35 3 * * *"
+    # Só reexecução manual: a rotina é a esteira de geração disparada pelo encerramento da coleta.
+    assert dag.schedule_interval is None
     assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
     params = dag.params.dump()
     assert params == {"cycle_id": None, "dry_run": False, "limite": 50}
@@ -66,7 +67,8 @@ def test_dag_do_avaliador_de_rubrica():
 
     bag = DagBag(dag_folder=str(DAGS), include_examples=False)
     dag = bag.get_dag("people_generate_facet_rubric_score")
-    assert [d.uri for d in dag.dataset_triggers] == ["aurora://people/facet_evidence"]
+    # Só reexecução manual: a rotina é o passo etapa_1 da esteira de geração.
+    assert not dag.dataset_triggers and dag.schedule_interval is None
     assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
     assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 20, "teto_custo_usd": 10.0}
     tarefa = dag.get_task("gerar")
@@ -115,3 +117,39 @@ def test_dag_da_analise_da_aurora():
     assert tarefa.on_failure_callback and tarefa.on_success_callback
     assert tarefa.retries == 1
     assert [d.uri for d in tarefa.outlets] == ["aurora://people/result_analysis"]
+
+
+def test_encerramento_da_coleta_dispara_a_esteira_por_ciclo():
+    from airflow.models import DagBag
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    fechar = bag.get_dag("people_close_expired_collections")
+    assert fechar.params.dump() == {"dry_run": False, "dias_varredura": 7}
+    ciclos = fechar.get_task("ciclos_para_gerar")
+    disparar = fechar.get_task("disparar_geracao")
+    assert fechar.get_task("encerrar").downstream_task_ids == {"ciclos_para_gerar"}
+    assert ciclos.trigger_rule == "all_done" and not ciclos.on_success_callback
+    assert ciclos.downstream_task_ids == {"disparar_geracao"}
+    assert disparar.partial_kwargs["trigger_dag_id"] == "people_generate_cycle_results"
+
+
+def test_esteira_de_geracao_do_ciclo():
+    from airflow.models import DagBag
+
+    from data_aurora.esteira import NOMES
+
+    bag = DagBag(dag_folder=str(DAGS), include_examples=False)
+    dag = bag.get_dag("people_generate_cycle_results")
+    assert dag.schedule_interval is None and not dag.dataset_triggers
+    assert dag.catchup is False and dag.max_active_runs == 1 and dag.is_paused_upon_creation is True
+    assert dag.params.dump() == {"cycle_id": None, "dry_run": False, "limite": 100, "teto_custo_usd": 20.0}
+    # Uma tarefa por passo de PASSOS, em cadeia, e o resumo no fim.
+    assert set(dag.task_ids) == {*NOMES, "resumo"}
+    for anterior, seguinte in zip(NOMES, [*NOMES[1:], "resumo"], strict=True):
+        assert dag.get_task(anterior).downstream_task_ids == {seguinte}
+    for nome in NOMES:
+        tarefa = dag.get_task(nome)
+        assert tarefa.trigger_rule == "all_done" and tarefa.retries == 1 and tarefa.on_failure_callback
+        assert not tarefa.on_success_callback
+    resumo = dag.get_task("resumo")
+    assert resumo.trigger_rule == "all_done" and resumo.on_success_callback and not resumo.on_failure_callback

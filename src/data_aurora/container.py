@@ -7,6 +7,7 @@ from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import EVENT_MANAGER_READING, EVENT_RESULT_ANALYSIS, IaRubricLambdaInvoker
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
+from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
@@ -15,6 +16,7 @@ from data_aurora.people.services.generate_result_analysis import GenerateResultA
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
+from data_aurora.shared.consumo_ia import MedidorConsumoIA
 from data_aurora.shared.domain.errors import ConfigError
 from data_aurora.shared.logging import get_logger
 from data_aurora.shared.services.healthcheck import HealthCheck
@@ -35,6 +37,9 @@ class Container:
     generate_facet_rubric_score: GenerateFacetRubricScore
     generate_manager_reading: GenerateManagerReading
     generate_result_analysis: GenerateResultAnalysis
+    # Esteira de geração (frente ESTEIRA): ciclos a gerar e consumo informado pela IA por passo.
+    cycles_to_generate: CyclesToGenerate
+    consumo_ia: MedidorConsumoIA
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -84,6 +89,8 @@ def build_container(settings: Settings | None = None) -> Container:
         ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker,
                            manager_reading_invoker=manager_reading_invoker,
                            result_analysis_invoker=result_analysis_invoker)
+        # Soma o consumo que a IA informa nas respostas, por passo da esteira (D-07); não muda nenhuma chamada.
+        ia = MedidorConsumoIA(ia)
         container = Container(
             settings=settings,
             healthcheck=HealthCheck([people]),
@@ -94,6 +101,8 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_facet_rubric_score=GenerateFacetRubricScore(people, ia),
             generate_manager_reading=GenerateManagerReading(people, ia),
             generate_result_analysis=GenerateResultAnalysis(people, ia),
+            cycles_to_generate=CyclesToGenerate(people),
+            consumo_ia=ia,
         )
         logger.info("Completed build_container")
         return container

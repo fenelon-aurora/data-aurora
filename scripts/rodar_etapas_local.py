@@ -1,7 +1,9 @@
-"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota → Análise da Aurora.
+"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapa 1 → gestor → etapas 2 e 3 → análise).
 
-Para testar em dev, onde não há Airflow. Usa os mesmos casos de uso das DAGs e a mesma configuração por variável
-de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
+Um comando só: sem `--passos`, roda todos os passos de `data_aurora.esteira.PASSOS`, na ordem, para o ciclo dado (é o
+que a DAG `people_generate_cycle_results` faz depois do encerramento da coleta). Para testar em dev, onde não há
+Airflow, e para rodar à mão um ciclo já encerrado. Usa os mesmos casos de uso das DAGs e a mesma configuração por
+variável de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
 preciso passar `--executar`. Não imprime texto de conversa: só ids, contagens, estados e custo estimado.
 
 Exemplo (dev, só contar):
@@ -15,7 +17,13 @@ análises ausentes ou vencidas do ciclo e depois gera as da fila; sem `--executa
 do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restringe a execução a algumas pessoas e só
 vale para esse passo: com ele, é preciso passar `--passos analise`.
 `--refazer-falhas` (só com `--passos analise` e `--executar`) reenfileira também as análises que falharam.
-Desse passo saem só contagens e custo estimado (US$ 0,15 por pessoa, nunca medido).
+Desse passo saem só contagens e custo estimado (US$ 0,30 por pessoa, estimativa medida por consumo em dev).
+
+Regras da execução (as da DAG, `data_aurora.esteira`): passo cuja dependência falhou é pulado e os outros seguem;
+passo sem nada a fazer não impede os seguintes; o teto `--teto-custo-usd` é da execução inteira, repartido entre os
+passos pelo peso de cada um (o que um passo não gasta passa para os seguintes). Saída: uma linha JSON por passo e, no
+fim, uma linha com `resumo_da_execucao` (por passo: situação, pendentes, gerados, pulados, falhas, chamadas, custo
+estimado e tokens informados pela IA; e o total). Código de saída 1 quando algum passo falhou.
 """
 from __future__ import annotations
 
@@ -26,7 +34,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
+# A ordem e a lista dos passos vêm de `data_aurora.esteira.PASSOS` (a mesma da DAG orquestradora).
+from data_aurora.esteira import NOMES as PASSOS  # noqa: E402
 
 
 def main() -> int:
@@ -68,42 +77,23 @@ def main() -> int:
         return 2
 
     from data_aurora.container import build_container
-    from data_aurora.people.services.facet_rubric_stages import manager_reading_summary, stage_summary
-    from data_aurora.people.services.generate_result_analysis import result_analysis_summary
+    from data_aurora.esteira import ContextoPasso, rodar_esteira
 
     container = build_container()
     dry_run = not args.executar
-    gasto = 0.0
-    for passo in [x for x in PASSOS if x in pedidos]:
-        teto = max(args.teto_custo_usd - gasto, 0.0)
-        if teto <= 0 and not dry_run:
-            print(json.dumps({"passo": passo, "situacao": "teto_de_custo_atingido"}, ensure_ascii=False))
-            continue
-        comum = dict(cycle_id=args.cycle_id, limit=args.limite, max_cost_usd=max(teto, 0.01), dry_run=dry_run)
-        if passo == "evidencia":
-            # A extração não tem teto de custo próprio; o limite de conversas é o que segura o gasto.
-            r = container.generate_facet_evidence.execute(cycle_id=args.cycle_id, limit=args.limite, dry_run=dry_run)
-            resumo = {"extraction_version": r.extraction_version, "pending_total": r.pending_total,
-                      "listed": list(r.listed), "created": list(r.created), "replaced": list(r.replaced),
-                      "unchanged": list(r.unchanged), "conflicts": list(r.conflicts), "skipped": list(r.skipped),
-                      "errors": list(r.errors), "dry_run": r.dry_run}
-        elif passo == "analise":
-            # Só contagens: nada de texto de análise, de entrada, nome ou e-mail.
-            resumo = result_analysis_summary(
-                container.generate_result_analysis.execute(**comum, user_ids=user_ids,
-                                                           retry_failed=args.refazer_falhas),
-                args.cycle_id, teto)
-        elif passo == "ler_gestor":
-            resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)
-        else:
-            etapa = int(passo[-1])
-            resumo = stage_summary(container.generate_facet_rubric_score.execute(**comum, stage=etapa),
-                                   args.cycle_id, teto)
-        gasto += float(resumo.get("estimated_cost_usd") or 0.0)
-        print(json.dumps({"passo": passo, **resumo}, ensure_ascii=False, default=str))
-    print(json.dumps({"ambiente": ambiente, "dry_run": dry_run, "custo_estimado_usd": round(gasto, 4)}))
-    return 0
+    base = ContextoPasso(cycle_id=args.cycle_id, limit=args.limite, max_cost_usd=args.teto_custo_usd, dry_run=dry_run,
+                         user_ids=tuple(user_ids), retry_failed=args.refazer_falhas)
 
+    def imprimir(passo: str, resumo: dict | None, linha: dict) -> None:
+        # Resumo do caso de uso quando o passo rodou; senão, a linha padrão (pulado, teto atingido, falha).
+        print(json.dumps({"passo": passo, **(resumo or linha)}, ensure_ascii=False, default=str))
+
+    execucao = rodar_esteira(container, base, pedidos, ao_terminar_passo=imprimir)
+    custo = execucao["total"]["custo_estimado_usd"]
+    # Resumo final único: por passo, pendentes, gerados, pulados, falhas e custo estimado; e o total.
+    print(json.dumps({"ambiente": ambiente, "dry_run": dry_run, "custo_estimado_usd": round(custo, 4),
+                      "resumo_da_execucao": execucao}, ensure_ascii=False, default=str))
+    return 1 if execucao["total"]["passos_com_falha"] else 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
