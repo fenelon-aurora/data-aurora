@@ -486,7 +486,8 @@ def _rodar(monkeypatch, capsys, *argv: str, ambiente: str = "dev", lambda_nome: 
 
 
 def test_script_passo_analise_e_o_ultimo_e_so_conta_por_padrao(monkeypatch, capsys):
-    assert _script().PASSOS == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
+    assert _script().PASSOS == ("evidencia", "referencia_hard", "etapa_1", "faixa_hard", "ler_gestor", "etapa_2",
+                                "etapa_3", "analise")
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise",
                                  "--user-ids", "u1, u2,", "--limite", "5")
     assert codigo == 0
@@ -537,12 +538,23 @@ def test_script_execucao_completa_do_ciclo_termina_na_analise_com_o_teto_que_sob
         return GenerateFacetRubricScoreResult("v", 1, ("k1",), created=("k1",), llm_calls=10, estimated_cost_usd=0.5,
                                               stage=kw["stage"])
 
+    from data_aurora.people.domain.hard_skill import GenerateHardSkillResult
+
+    def hard(passo: str):
+        def execute(**_kw):
+            ordem.append(passo)
+            return GenerateHardSkillResult("hv", 0)
+        return SimpleNamespace(execute=execute)
+
     outros = SimpleNamespace(generate_facet_evidence=SimpleNamespace(execute=evidencia),
                              generate_manager_reading=SimpleNamespace(execute=leitura),
-                             generate_facet_rubric_score=SimpleNamespace(execute=nota))
+                             generate_facet_rubric_score=SimpleNamespace(execute=nota),
+                             generate_hard_skill_reference=hard("referencia_hard"),
+                             generate_hard_skill_band=hard("faixa_hard"))
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--executar", "--teto-custo-usd", "2",
                                  outros=outros)
-    assert codigo == 0 and ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3"]
+    assert codigo == 0 and ordem == ["evidencia", "referencia_hard", "etapa_1", "faixa_hard", "ler_gestor", "etapa_2",
+                                     "etapa_3"]
     # A análise roda por último, no mesmo ciclo, sem filtro de pessoas, com o que sobrou do teto (2 - 3 x 0,5).
     assert caso.chamadas == [{"cycle_id": "c1", "limit": 20, "max_cost_usd": 0.5, "dry_run": False, "user_ids": [],
                               "retry_failed": False}]
@@ -590,8 +602,8 @@ def test_dag_da_analise_compila_e_tem_os_parametros():
 def test_dag_das_etapas_termina_na_analise_com_all_done():
     fonte = (RAIZ / "dags" / "people_generate_facet_rubric_stages.py").read_text(encoding="utf-8")
     ast.parse(fonte)
-    assert 'TASKS = ("ler_gestor", "etapa_2", "etapa_3", "analise")' in fonte
-    assert "ler_gestor() >> etapa_2() >> etapa_3() >> analise()" in fonte
+    assert 'TASKS = ("referencia_hard", "faixa_hard", "ler_gestor", "etapa_2", "etapa_3", "analise")' in fonte
+    assert "referencia_hard() >> faixa_hard() >> ler_gestor() >> etapa_2() >> etapa_3() >> analise()" in fonte
     assert '@task(trigger_rule="all_done", on_success_callback=_avisar_sucesso)' in fonte
 
 

@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from data_aurora.people.domain.hard_skill import HardSkillBandVersion, HardSkillReferenceVersion
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion
 from data_aurora.shared.domain.errors import ExtractionVersionMismatchError, UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
@@ -33,6 +34,11 @@ MANAGER_READING_VERSION_PATH = "/api/v1/ia/internal/manager-reading/version"
 MANAGER_READING_PATH = "/api/v1/ia/internal/manager-reading"
 # Análise da Aurora sobre o resultado (people-aurora `docs/contrato-resultados-v4.md` §3.5).
 RESULT_ANALYSIS_PATH = "/api/v1/ia/internal/result-analysis"
+# Hard skill por faixa em dois tempos (ia-aurora `docs/contracts/hard-skill-band-internal.md`).
+HARD_SKILL_REFERENCE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-reference/version"
+HARD_SKILL_REFERENCE_PATH = "/api/v1/ia/internal/hard-skill-reference"
+HARD_SKILL_BAND_VERSION_PATH = "/api/v1/ia/internal/hard-skill-band/version"
+HARD_SKILL_BAND_PATH = "/api/v1/ia/internal/hard-skill-band"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -68,7 +74,11 @@ class IaHttpAdapter:
         rubric_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         manager_reading_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         result_analysis_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        hard_skill_reference_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        hard_skill_band_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
+        self._hard_skill_reference_invoker = hard_skill_reference_invoker
+        self._hard_skill_band_invoker = hard_skill_band_invoker
         # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
         self._rubric_invoker = rubric_invoker
         self._manager_reading_invoker = manager_reading_invoker
@@ -237,3 +247,51 @@ class IaHttpAdapter:
         if status == 200:
             return saida
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    # ---------------------------------------------------------------- hard skill por faixa (pacote HARD)
+
+    def _post_ou_invocar(self, path: str, invoker: Callable[[dict], tuple[int, dict]] | None, body: dict) -> dict:
+        """Pela Lambda de worker quando configurada (sem o corte de 24 s da rota HTTP), senão pela rota HTTP."""
+        if invoker is not None:
+            status, saida = invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status = resp.status_code
+            if status == 200:
+                return _json(resp, path)
+            code, saida = _error_code(resp), {}
+        if status == 200:
+            return saida
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    def hard_skill_reference_version(self) -> HardSkillReferenceVersion:
+        path = HARD_SKILL_REFERENCE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        version = str(body.get("referenceVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem referenceVersion", resp.status_code)
+        return HardSkillReferenceVersion(version, model=str(body.get("model") or ""),
+                                         web_search=bool(body.get("webSearch")))
+
+    def hard_skill_reference(self, body: dict) -> dict:
+        """Tempo 1: referência de uma hard skill (`HardSkillReferenceInput` → `HardSkillReference`)."""
+        return self._post_ou_invocar(HARD_SKILL_REFERENCE_PATH, self._hard_skill_reference_invoker, body)
+
+    def hard_skill_band_version(self) -> HardSkillBandVersion:
+        path = HARD_SKILL_BAND_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        version = str(body.get("bandVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem bandVersion", resp.status_code)
+        return HardSkillBandVersion(version, model=str(body.get("model") or ""))
+
+    def hard_skill_band(self, body: dict) -> dict:
+        """Tempo 2: faixa de uma pessoa × hard skill (`HardSkillBandInput` → `HardSkillBand`)."""
+        return self._post_ou_invocar(HARD_SKILL_BAND_PATH, self._hard_skill_band_invoker, body)

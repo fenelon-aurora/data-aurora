@@ -14,6 +14,12 @@ People não lista ciclos), então só consome a fila que já existe. Regra de di
 passo anterior não teve o que fazer ou falhou, porque a nota já gravada (a da etapa 1 basta) é entrada válida. Com um
 passo anterior em falha, o aviso de falha daquele passo sai normalmente e a execução termina verde se a análise passar.
 
+Hard skill por faixa (pacote HARD, ia-aurora `docs/contracts/hard-skill-band-internal.md`): antes da leitura do
+gestor, `referencia_hard` (tempo 1: uma referência por hard skill do perfil-alvo, com busca na internet quando o
+conhecimento é público) e `faixa_hard` (tempo 2: a faixa de cada pessoa × hard skill, que precisa da linha da etapa 1,
+já gravada quando esta DAG roda). Ficam antes da análise porque a entrada dela leva as hard skills do resultado
+oficial. Regra `all_done` em `faixa_hard` e em `ler_gestor`: falha na hard skill nunca segura a nota.
+
 Agenda: só disparo manual por enquanto. O gatilho pelo Dataset da etapa 1 rodaria no modo real mesmo depois de um
 `dry_run` da etapa 1, porque o Dataset não carrega os parâmetros. É uma DAG irmã (e não tasks novas na DAG da etapa
 1), o que deixa a etapa 1 intacta, com o próprio teto e a própria retentativa.
@@ -40,9 +46,10 @@ from airflow.models.param import Param  # noqa: E402
 
 FACET_RUBRIC_SCORE_DATASET = Dataset("aurora://people/facet_rubric_score")
 FACET_RUBRIC_STAGES_DATASET = Dataset("aurora://people/facet_rubric_stages")
-TASKS = ("ler_gestor", "etapa_2", "etapa_3", "analise")
+TASKS = ("referencia_hard", "faixa_hard", "ler_gestor", "etapa_2", "etapa_3", "analise")
 # Nome do passo no resumo (XCom), igual ao que os resumos dos casos de uso usam.
-STEPS = {"ler_gestor": "manager_reading", "etapa_2": "stage_2", "etapa_3": "stage_3", "analise": "result_analysis"}
+STEPS = {"referencia_hard": "hard_skill_reference", "faixa_hard": "hard_skill_band",
+         "ler_gestor": "manager_reading", "etapa_2": "stage_2", "etapa_3": "stage_3", "analise": "result_analysis"}
 
 
 def _contexto_execucao() -> dict:
@@ -136,6 +143,32 @@ def _linhas_passo(nome: str, resumo: dict | None) -> dict:
     return linhas
 
 
+def _linhas_hard(nome: str, resumo: dict | None) -> dict:
+    """Linhas do e-mail para os dois tempos da hard skill: só contagens, códigos e custo."""
+    if not isinstance(resumo, dict):
+        return {f"{nome}: situação": "sem resumo"}
+    if resumo.get("budget_exhausted"):
+        return {f"{nome}: situação": "não começou (teto de custo da execução atingido)"}
+    return {
+        f"{nome}: versão": resumo.get("version") or "—",
+        f"{nome}: pendentes no People": resumo.get("pending_total", "—"),
+        f"{nome}: listados": _n(resumo, "listed"),
+        f"{nome}: prontos": resumo.get("ready", "—"),
+        f"{nome}: falhas gravadas": resumo.get("failed", "—"),
+        f"{nome}: motivos de falha": resumo.get("failure_reasons") or "—",
+        f"{nome}: faixas": resumo.get("bands") or "—",
+        f"{nome}: buscas na internet": resumo.get("searches", "—"),
+        f"{nome}: sem fonte pública": resumo.get("no_public_source", "—"),
+        f"{nome}: esperando referência": resumo.get("waiting_reference", "—"),
+        f"{nome}: conflito (409, volta na próxima)": _n(resumo, "conflicts"),
+        f"{nome}: ignorados (não elegível)": _n(resumo, "skipped"),
+        f"{nome}: não iniciados (teto de custo)": _n(resumo, "not_reached"),
+        f"{nome}: com erro": _n(resumo, "errors"),
+        f"{nome}: chamadas à IA": resumo.get("llm_calls", "—"),
+        f"{nome}: custo estimado (US$)": resumo.get("estimated_cost_usd", "—"),
+    }
+
+
 def _avisar(context: dict, status: str) -> None:
     """Callback: e-mail SES para o time (data_aurora_notify_*). Sucesso só no fim (análise), com os quatro passos;
     falha em qualquer passo, depois da última tentativa. Nunca falha a task."""
@@ -150,6 +183,7 @@ def _avisar(context: dict, status: str) -> None:
         if status == "sucesso":
             ti = context["ti"]
             resumos = [ti.xcom_pull(task_ids=t) for t in TASKS]
+            por_task = dict(zip(TASKS, resumos, strict=True))
             totais = run_totals(resumos)
             changed = totais["changed"]
             primeiro = next((r for r in resumos if isinstance(r, dict)), {})
@@ -160,9 +194,11 @@ def _avisar(context: dict, status: str) -> None:
                 "Chamadas ao LLM (estimadas, total)": totais["llm_calls"],
                 "Custo estimado (US$, total)": totais["estimated_cost_usd"],
             }
-            for nome, resumo in zip(("Leitura do gestor", "Etapa 2", "Etapa 3"), resumos[:3], strict=True):
-                linhas.update(_linhas_passo(nome, resumo))
-            linhas.update(_linhas_analise("Análise da Aurora", resumos[3]))
+            linhas.update(_linhas_hard("Referência das hard skills", por_task["referencia_hard"]))
+            linhas.update(_linhas_hard("Faixa das hard skills", por_task["faixa_hard"]))
+            for nome, task_id in (("Leitura do gestor", "ler_gestor"), ("Etapa 2", "etapa_2"), ("Etapa 3", "etapa_3")):
+                linhas.update(_linhas_passo(nome, por_task[task_id]))
+            linhas.update(_linhas_analise("Análise da Aurora", por_task["analise"]))
         report = run_report_from_context(context, status, load_settings().airflow_base_url, linhas)
         build_notifier().execute(report, changed=changed)
     except Exception as exc:  # noqa: BLE001
@@ -260,6 +296,32 @@ def _rodar(task_id: str, params: dict | None, passo) -> dict:
 )
 def people_generate_facet_rubric_stages():
     @task
+    def referencia_hard(params: dict | None = None) -> dict:
+        def passo(*, cycle_id, limit, max_cost_usd, dry_run):
+            from data_aurora.container import build_container
+            from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
+
+            result = build_container().generate_hard_skill_reference.execute(
+                cycle_id=cycle_id, limit=limit, max_cost_usd=max_cost_usd, dry_run=dry_run)
+            return hard_skill_reference_summary(result, cycle_id, max_cost_usd)
+
+        return _rodar("referencia_hard", params, passo)
+
+    # `all_done`: a referência de uma hard skill que falhou não impede a faixa das que têm referência.
+    @task(trigger_rule="all_done")
+    def faixa_hard(params: dict | None = None) -> dict:
+        def passo(*, cycle_id, limit, max_cost_usd, dry_run):
+            from data_aurora.container import build_container
+            from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
+
+            result = build_container().generate_hard_skill_band.execute(
+                cycle_id=cycle_id, limit=limit, max_cost_usd=max_cost_usd, dry_run=dry_run)
+            return hard_skill_band_summary(result, cycle_id, max_cost_usd)
+
+        return _rodar("faixa_hard", params, passo)
+
+    # `all_done`: falha na hard skill nunca segura a nota.
+    @task(trigger_rule="all_done")
     def ler_gestor(params: dict | None = None) -> dict:
         from data_aurora.container import build_container
         from data_aurora.people.services.facet_rubric_stages import manager_reading_summary
@@ -304,7 +366,7 @@ def people_generate_facet_rubric_stages():
 
         return _rodar("analise", params, passo)
 
-    ler_gestor() >> etapa_2() >> etapa_3() >> analise()
+    referencia_hard() >> faixa_hard() >> ler_gestor() >> etapa_2() >> etapa_3() >> analise()
 
 
 people_generate_facet_rubric_stages()

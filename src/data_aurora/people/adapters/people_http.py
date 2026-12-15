@@ -39,6 +39,14 @@ from data_aurora.people.domain.entities import (
     SaveManagerReadingResult,
     SaveResultAnalysisResult,
 )
+from data_aurora.people.domain.hard_skill import (
+    HardSkillInput,
+    PendingHardSkillBand,
+    PendingHardSkillBands,
+    PendingHardSkillReference,
+    PendingHardSkillReferences,
+    SaveHardSkillResult,
+)
 from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.shared.domain.errors import UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
@@ -68,6 +76,14 @@ RESULT_ANALYSIS_PENDING_PATH = "/internal/result-analyses/pending"
 RESULT_ANALYSIS_INPUT_PATH = "/internal/cycles/{id}/result-analysis-input"
 RESULT_ANALYSIS_SAVE_PATH = "/internal/cycles/{id}/result-analyses"
 RESULT_ANALYSIS_ENQUEUE_PATH = "/internal/cycles/{id}/result-analyses/enqueue"
+# Hard skill por faixa (pacote HARD, `docs/contrato-resultados-v4.md` §5.3). `{v}` = versão do perfil-alvo, `{c}` =
+# competência (hard skill), `{id}` = conversa.
+HARD_SKILL_REFERENCE_PENDING_PATH = "/internal/hard-skill-references/pending"
+HARD_SKILL_REFERENCE_INPUT_PATH = "/internal/target-profile-versions/{v}/hard-skills/{c}/reference-input"
+HARD_SKILL_REFERENCE_SAVE_PATH = "/internal/target-profile-versions/{v}/hard-skills/{c}/reference"
+HARD_SKILL_BAND_PENDING_PATH = "/internal/hard-skill-bands/pending"
+HARD_SKILL_BAND_INPUT_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}/input"
+HARD_SKILL_BAND_SAVE_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}"
 # People sem a rota de enfileirar publicada (ou ciclo inexistente): a esteira segue com o que já está na fila.
 _ENQUEUE_UNAVAILABLE_STATUSES = (404, 405, 501)
 # A entrada não é elegível: ciclo, perfil-alvo, participação ou resultado oficial ausente (404), visão sem
@@ -519,3 +535,116 @@ class PeopleHttpAdapter:
         if status not in RESULT_ANALYSIS_STATUSES:
             raise UpstreamError(SERVICE, f"{path} status desconhecido: {status[:40]}", resp.status_code)
         return SaveResultAnalysisResult("saved", status=status, stale=bool(saved.get("stale")))
+
+    # ---------------------------------------------------------------- hard skill por faixa (pacote HARD)
+
+    def _hard_skill_input(self, path: str, key: str, params: dict | None = None) -> HardSkillInput:
+        resp = self._request("GET", path, params=params) if params else self._request("GET", path)
+        if resp.status_code == 200:
+            return HardSkillInput(key, body=_json(resp, path))
+        code = _error_code(resp)
+        if resp.status_code == 404:
+            return HardSkillInput(key, reason=code or "not_found")
+        if resp.status_code == 409:
+            return HardSkillInput(key, reason=code or "not_eligible")
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def _hard_skill_save(self, path: str, body: dict) -> SaveHardSkillResult:
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code in ("input_changed", "input_digest_changed"):
+                return SaveHardSkillResult("conflict", current_digest=str(_json(resp, path).get("currentDigest") or ""))
+            if code == "not_eligible":
+                return SaveHardSkillResult("not_eligible")
+            raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+        if resp.status_code == 404:
+            return SaveHardSkillResult("not_eligible")
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        action = str(_json(resp, path).get("action") or "")
+        if action != "saved":
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveHardSkillResult("saved")
+
+    def _pending_params(self, version_params: dict, cycle_id: str | None, limit: int, retry_failed: bool) -> dict:
+        params: dict[str, str | int] = {**version_params, "limit": int(limit)}
+        if cycle_id:
+            params["cycleId"] = cycle_id
+        if retry_failed:
+            params["retryFailed"] = "true"
+        return params
+
+    def list_pending_hard_skill_references(
+        self, *, reference_version: str, cycle_id: str | None = None, limit: int = 50, retry_failed: bool = False
+    ) -> PendingHardSkillReferences:
+        path = HARD_SKILL_REFERENCE_PENDING_PATH
+        resp = self._request("GET", path, params=self._pending_params(
+            {"referenceVersion": reference_version}, cycle_id, limit, retry_failed))
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        refs = tuple(
+            PendingHardSkillReference(
+                target_profile_version_id=str(r["targetProfileVersionId"]),
+                competency_id=str(r["competencyId"]),
+                cycle_ids=tuple(str(c) for c in r.get("cycleIds") or []),
+                input_digest=str(r.get("inputDigest") or ""),
+                motivo=str(r.get("motivo") or ""),
+            )
+            for r in body.get("references") or []
+            if isinstance(r, dict) and r.get("targetProfileVersionId") and r.get("competencyId")
+        )
+        return PendingHardSkillReferences(
+            reference_version=str(body.get("referenceVersion") or reference_version),
+            total=int(body.get("total", len(refs)) or 0), references=refs)
+
+    def _reference_path(self, template: str, ref: PendingHardSkillReference) -> str:
+        return template.format(v=quote(ref.target_profile_version_id, safe=""), c=quote(ref.competency_id, safe=""))
+
+    def get_hard_skill_reference_input(self, pending: PendingHardSkillReference) -> HardSkillInput:
+        return self._hard_skill_input(self._reference_path(HARD_SKILL_REFERENCE_INPUT_PATH, pending), pending.key)
+
+    def save_hard_skill_reference(self, pending: PendingHardSkillReference, body: dict) -> SaveHardSkillResult:
+        return self._hard_skill_save(self._reference_path(HARD_SKILL_REFERENCE_SAVE_PATH, pending), body)
+
+    def list_pending_hard_skill_bands(
+        self, *, band_version: str, reference_version: str, cycle_id: str | None = None, limit: int = 50,
+        retry_failed: bool = False,
+    ) -> PendingHardSkillBands:
+        path = HARD_SKILL_BAND_PENDING_PATH
+        resp = self._request("GET", path, params=self._pending_params(
+            {"bandVersion": band_version, "referenceVersion": reference_version}, cycle_id, limit, retry_failed))
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        items = tuple(
+            PendingHardSkillBand(
+                conversation_id=str(i["conversationId"]),
+                competency_id=str(i["competencyId"]),
+                cycle_id=str(i.get("cycleId") or ""),
+                user_id=str(i.get("userId") or ""),
+                input_digest=str(i.get("inputDigest") or ""),
+                motivo=str(i.get("motivo") or ""),
+            )
+            for i in body.get("items") or []
+            if isinstance(i, dict) and i.get("conversationId") and i.get("competencyId")
+        )
+        espera = body.get("waitingReference")
+        return PendingHardSkillBands(
+            band_version=str(body.get("bandVersion") or band_version),
+            total=int(body.get("total", len(items)) or 0),
+            waiting_reference=espera if isinstance(espera, int) and not isinstance(espera, bool) else 0,
+            items=items)
+
+    def _band_path(self, template: str, item: PendingHardSkillBand) -> str:
+        return template.format(id=quote(item.conversation_id, safe=""), c=quote(item.competency_id, safe=""))
+
+    def get_hard_skill_band_input(
+        self, pending: PendingHardSkillBand, *, band_version: str, reference_version: str
+    ) -> HardSkillInput:
+        return self._hard_skill_input(self._band_path(HARD_SKILL_BAND_INPUT_PATH, pending), pending.key,
+                                      {"bandVersion": band_version, "referenceVersion": reference_version})
+
+    def save_hard_skill_band(self, pending: PendingHardSkillBand, body: dict) -> SaveHardSkillResult:
+        return self._hard_skill_save(self._band_path(HARD_SKILL_BAND_SAVE_PATH, pending), body)

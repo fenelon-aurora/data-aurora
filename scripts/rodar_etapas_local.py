@@ -1,4 +1,5 @@
-"""Roda fora do Airflow: evidência → etapa 1 → leitura do gestor → etapa 2 → etapa 3 da nota → Análise da Aurora.
+"""Roda fora do Airflow: evidência → referência das hard skills → etapa 1 → faixa das hard skills → leitura do gestor →
+etapa 2 → etapa 3 da nota → Análise da Aurora.
 
 Para testar em dev, onde não há Airflow. Usa os mesmos casos de uso das DAGs e a mesma configuração por variável
 de ambiente (README, seção Configuração). Por padrão só conta os pendentes (`dry_run`); para chamar o modelo é
@@ -16,6 +17,12 @@ do que já está na fila (`enqueue_status: skipped_dry_run`). `--user-ids` restr
 vale para esse passo: com ele, é preciso passar `--passos analise`.
 `--refazer-falhas` (só com `--passos analise` e `--executar`) reenfileira também as análises que falharam.
 Desse passo saem só contagens e custo estimado (US$ 0,15 por pessoa, nunca medido).
+
+Hard skill por faixa (pacote HARD, ia-aurora `docs/contracts/hard-skill-band-internal.md`): `referencia_hard` (tempo 1)
+escreve uma referência por hard skill do perfil-alvo, com busca na internet quando o conhecimento é público (US$ 0,10
+por hard skill, nunca medido); `faixa_hard` (tempo 2) classifica cada pessoa × hard skill que já tem linha da etapa 1 e
+referência atual (US$ 0,02 por item, nunca medido). Sem `--executar`, os dois só contam os pendentes; no tempo 2 a
+contagem mostra também quantos itens esperam a referência (`waiting_reference`).
 """
 from __future__ import annotations
 
@@ -26,7 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-PASSOS = ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "analise")
+PASSOS = ("evidencia", "referencia_hard", "etapa_1", "faixa_hard", "ler_gestor", "etapa_2", "etapa_3", "analise")
 
 
 def main() -> int:
@@ -93,6 +100,15 @@ def main() -> int:
                 container.generate_result_analysis.execute(**comum, user_ids=user_ids,
                                                            retry_failed=args.refazer_falhas),
                 args.cycle_id, teto)
+        elif passo == "referencia_hard":
+            from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
+
+            resumo = hard_skill_reference_summary(container.generate_hard_skill_reference.execute(**comum),
+                                                  args.cycle_id, teto)
+        elif passo == "faixa_hard":
+            from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
+
+            resumo = hard_skill_band_summary(container.generate_hard_skill_band.execute(**comum), args.cycle_id, teto)
         elif passo == "ler_gestor":
             resumo = manager_reading_summary(container.generate_manager_reading.execute(**comum), args.cycle_id, teto)
         else:
