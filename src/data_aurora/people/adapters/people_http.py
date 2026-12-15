@@ -437,7 +437,7 @@ class PeopleHttpAdapter:
         return SaveManagerReadingResult(action, rows=int(result.get("rows") or 0))
 
     def enqueue_result_analyses(
-        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False
+        self, cycle_id: str, *, user_ids: tuple[str, ...] = (), retry_failed: bool = False, cycle_views: bool = False
     ) -> EnqueueResultAnalysesResult:
         """Marca `pending` as análises por pessoa ausentes ou vencidas do ciclo (idempotente). 404/405/501 = rota
         ainda não publicada (ou ciclo inexistente): devolve `route_unavailable` em vez de levantar."""
@@ -447,6 +447,9 @@ class PeopleHttpAdapter:
         corpo: dict = {"userIds": list(user_ids)} if user_ids else {}
         if retry_failed:
             corpo["retryFailed"] = True
+        # CICLO: também Visão geral e Entre competências do ciclo; a resposta ganha `cycleViews` com as contagens.
+        if cycle_views:
+            corpo["cycleViews"] = True
         resp = self._request("POST", path, json=corpo)
         if resp.status_code in _ENQUEUE_UNAVAILABLE_STATUSES:
             log_event(logger, "people.enfileirar_analises", logging.WARNING, ciclo_id=cycle_id,
@@ -456,14 +459,19 @@ class PeopleHttpAdapter:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         body = _json(resp, path)
 
-        def n(chave: str) -> int:
-            valor = body.get(chave)
-            return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
+        def contagens(origem: dict) -> dict[str, int]:
+            def n(chave: str) -> int:
+                valor = origem.get(chave)
+                return valor if isinstance(valor, int) and not isinstance(valor, bool) else 0
 
+            return dict(enqueued=n("enqueued"), already_pending=n("alreadyPending"), already_fresh=n("alreadyFresh"),
+                        not_eligible=n("notEligible"), failed_kept=n("failedKept"), total=n("total"))
+
+        ciclo = body.get("cycleViews")
         return EnqueueResultAnalysesResult(
-            ENQUEUE_DONE, enqueued=n("enqueued"), already_pending=n("alreadyPending"),
-            already_fresh=n("alreadyFresh"), not_eligible=n("notEligible"), failed_kept=n("failedKept"),
-            total=n("total"),
+            ENQUEUE_DONE, **contagens(body),
+            cycle_views=EnqueueResultAnalysesResult(ENQUEUE_DONE, **contagens(ciclo))
+            if isinstance(ciclo, dict) else None,
         )
 
     def list_pending_result_analyses(self, *, limit: int = 50) -> tuple[PendingResultAnalysis, ...]:

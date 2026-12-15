@@ -60,9 +60,11 @@ class FakePeople:
         self.enfileiramentos: list[tuple[str, tuple[str, ...]]] = []
         self.refazer: list[bool] = []
         self.ordem: list[str] = []
+        self.visoes_de_ciclo: list[bool] = []
 
-    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False):
+    def enqueue_result_analyses(self, cycle_id, *, user_ids=(), retry_failed=False, cycle_views=False):
         self.refazer.append(retry_failed)
+        self.visoes_de_ciclo.append(cycle_views)
         self.enfileiramentos.append((cycle_id, tuple(user_ids)))
         self.ordem.append("enqueue")
         if isinstance(self.enfileirar_devolve, Exception):
@@ -95,7 +97,9 @@ class FakePeople:
         self.puts.append((cycle_id, body))
         if body["userId"] in self.ciclo_sumiu:
             return SaveResultAnalysisResult("not_found")
-        self.fila = [p for p in self.fila if not (p.cycle_id == cycle_id and p.user_id == body["userId"])]
+        self.fila = [p for p in self.fila if not (p.cycle_id == cycle_id and p.view == body["view"]
+                                                  and (p.user_id or None) == body["userId"]
+                                                  and (list(p.user_ids) or None) == body["userIds"])]
         return SaveResultAnalysisResult("saved", status=body["status"], stale=body["userId"] in self.vencer_na_gravacao)
 
 
@@ -150,16 +154,16 @@ def test_filtra_por_ciclo_e_por_pessoas_do_lado_de_ca_e_aplica_o_limite():
 
 
 def test_dry_run_so_le_a_fila():
-    people, ia = FakePeople([pedido("u1"), pedido("u2"), PendingResultAnalysis("c1", "visao_geral")]), FakeIa()
+    people, ia = FakePeople([pedido("u1"), pedido("u2"), PendingResultAnalysis("c1", "minha_evolucao")]), FakeIa()
     r = GenerateResultAnalysis(people, ia).execute(cycle_id="c1", dry_run=True)
-    assert r.dry_run and r.pending_total == 3 and len(r.listed) == 3 and r.skipped == ("c1:visao_geral",)
+    assert r.dry_run and r.pending_total == 3 and len(r.listed) == 3 and r.skipped == ("c1:minha_evolucao",)
     assert r.llm_calls == 0 and r.estimated_cost_usd == 0 and r.projected_cost_usd == pytest.approx(0.30)
     assert ia.chamadas == [] and people.puts == [] and people.entradas_pedidas == []
 
 
 def test_nao_elegivel_e_ignorado_falha_da_ia_e_gravada_e_erro_nao_para_os_outros():
     fila = [pedido("u1"), pedido("u2"), pedido("u3"), pedido("u4"), pedido("u5"),
-            PendingResultAnalysis("c1", "entre_pessoas", user_ids=("u1", "u2"))]
+            PendingResultAnalysis("c1", "minha_evolucao", user_ids=("u1", "u2"))]
     people, ia = FakePeople(fila), FakeIa()
     people.nao_elegiveis["u1"] = "not_found"
     ia.sem_achado.add("u2")
@@ -606,3 +610,62 @@ def test_totais_e_teto_da_execucao_aceitam_o_resumo_da_analise():
     # Passo anterior em falha não deixa resumo: o teto da análise é o que sobrou dos que deixaram.
     assert remaining_budget(1.0, [None, nota, None]) == 0.9
     assert count_of(["x"]) == 1 and count_of(4) == 4 and count_of(None) == 0 and count_of(True) == 0
+
+
+# ------------------------------------------------------------------ CICLO: visões de ciclo
+
+
+def test_ciclo_visoes_de_ciclo_processadas_depois_das_por_pessoa_com_custo_e_contagem_por_visao():
+    fila = [PendingResultAnalysis("c1", "visao_geral"), pedido("u1"),
+            PendingResultAnalysis("c1", "entre_pessoas", user_ids=("u1", "u2")),
+            PendingResultAnalysis("c1", "entre_competencias", target_level="3"),
+            PendingResultAnalysis("c1", "minha_evolucao", user_id="u1")]
+    people, ia = FakePeople(fila), FakeIa()
+    seco = GenerateResultAnalysis(people, ia).execute(cycle_id="c1", dry_run=True)
+    assert seco.projected_cost_usd == pytest.approx(0.15 + 0.10 + 0.12 + 0.10)
+    r = GenerateResultAnalysis(people, ia).execute(cycle_id="c1")
+    # por pessoa primeiro; minha_evolucao não tem análise na IA
+    assert r.listed == ("c1:u1", "c1:visao_geral", "c1:u1,u2", "c1:entre_competencias:n3", "c1:u1")
+    assert r.skipped == ("c1:u1",)
+    assert len(r.ready) == 4 and r.llm_calls == 4
+    assert r.estimated_cost_usd == pytest.approx(0.15 + 0.10 + 0.12 + 0.10)
+    escopos = [(c["view"], c["userId"], c["userIds"], c["targetLevel"]) for _, c in people.puts]
+    assert escopos == [("por_pessoa", "u1", None, None), ("visao_geral", None, None, None),
+                       ("entre_pessoas", None, ["u1", "u2"], None), ("entre_competencias", None, None, "3")]
+    assert [p.view for p in people.fila] == ["minha_evolucao"]
+    resumo = result_analysis_summary(r, "c1", 5.0)
+    assert resumo["by_view"]["visao_geral"]["ready"] == 1 and resumo["by_view"]["minha_evolucao"]["skipped"] == 1
+    assert resumo["by_view"]["por_pessoa"] == {"listed": 1, "ready": 1, "failed": 0, "skipped": 0, "error": 0,
+                                               "not_reached": 0}
+    assert "u1" not in json.dumps(resumo["by_view"])
+
+
+def test_ciclo_teto_de_custo_soma_o_custo_de_cada_visao():
+    fila = [PendingResultAnalysis("c1", "visao_geral"), PendingResultAnalysis("c1", "entre_competencias")]
+    people, ia = FakePeople(fila), FakeIa()
+    r = GenerateResultAnalysis(people, ia).execute(max_cost_usd=0.05)
+    assert r.ready == ("c1:visao_geral",) and r.not_reached == ("c1:entre_competencias",)
+    assert r.by_view["entre_competencias"]["not_reached"] == 1
+
+
+def test_ciclo_enfileira_visoes_de_ciclo_so_sem_filtro_de_pessoas():
+    people, ia = FakePeople([]), FakeIa()
+    GenerateResultAnalysis(people, ia).execute(cycle_id="c1")
+    GenerateResultAnalysis(people, ia).execute(cycle_id="c1", user_ids=["u1"])
+    assert people.visoes_de_ciclo == [True, False]
+    people.enfileirar_devolve = EnqueueResultAnalysesResult(
+        "done", enqueued=1, total=1, cycle_views=EnqueueResultAnalysesResult("done", enqueued=2, total=2))
+    resumo = result_analysis_summary(GenerateResultAnalysis(people, ia).execute(cycle_id="c1"), "c1", 1.0)
+    assert resumo["cycle_views_enqueue"] == {"enqueued": 2, "already_pending": 0, "already_fresh": 0,
+                                             "not_eligible": 0, "failed_kept": 0, "total": 2}
+
+
+def test_ciclo_adaptador_people_pede_e_le_cycle_views():
+    base = "https://people.example/api/v1"
+    s = Sessao(Resp(200, {"enqueued": 1, "total": 1, "cycleViews": {"enqueued": 2, "notEligible": 1, "total": 3}}),
+               Resp(200, {"enqueued": 0}))
+    p = PeopleHttpAdapter(base, lambda: "k", 5, session=s)
+    r = p.enqueue_result_analyses("c1", cycle_views=True)
+    assert s.calls[0][2]["json"] == {"cycleViews": True}
+    assert r.cycle_views == EnqueueResultAnalysesResult("done", enqueued=2, not_eligible=1, total=3)
+    assert p.enqueue_result_analyses("c1").cycle_views is None and s.calls[1][2]["json"] == {}

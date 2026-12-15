@@ -298,6 +298,8 @@ class GenerateManagerReadingResult:
 
 
 RESULT_ANALYSIS_VIEW_POR_PESSOA = "por_pessoa"
+# CICLO: visões de ciclo com entrada no People e análise na IA (contrato Resultados v4, seção CICLO).
+RESULT_ANALYSIS_CYCLE_VIEWS = ("visao_geral", "entre_competencias", "entre_pessoas")
 RESULT_ANALYSIS_STATUSES = ("ready", "failed")
 
 
@@ -350,6 +352,8 @@ class EnqueueResultAnalysesResult:
     not_eligible: int = 0
     failed_kept: int = 0
     total: int = 0
+    # CICLO: contagens do enfileiramento de Visão geral e Entre competências (`cycleViews`), quando pedido.
+    cycle_views: EnqueueResultAnalysesResult | None = None
 
 
 @dataclass(frozen=True)
@@ -384,6 +388,8 @@ class GenerateResultAnalysisResult:
     # Pedido de refazer as análises `failed` (`retryFailed` no enfileiramento); só tem efeito com `enqueue.status`
     # `done`.
     retry_failed: bool = False
+    # CICLO: contagens por visão (`listed`, `generated`, `failed`, `skipped`, `errors`, `not_reached`).
+    by_view: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def processed(self) -> tuple[str, ...]:
