@@ -50,6 +50,7 @@ class FakePeople:
     def get_facet_score_input(self, conversation_id, *, score_version):
         return FacetEvidenceInput(conversation_id, body={
             "conversationId": conversation_id, "scoreVersion": score_version, "extractionVersion": "ext-1",
+            "positionLevel": 2,
             "evidenceDigest": f"d-{conversation_id}", "rows": [],
         })
 
@@ -134,6 +135,7 @@ def test_cria_com_o_corpo_da_etapa_1_em_lotes_e_grava_com_o_digest_da_evidencia(
     assert [len(b["facetIds"]) for b in ia.corpos] == [8, 3]
     corpo = ia.corpos[0]
     assert "rubricScoreVersion" not in corpo and corpo["scoreVersion"] == VERSAO
+    assert corpo["positionLevel"] == 2  # nível de cargo vindo da entrada do Modelo A, para a nota do Modelo C
     assert corpo["extractionVersion"] == "ext-1" and corpo["responses"][0]["text"] == "texto do colaborador"
     assert corpo["rows"][0]["excerpts"][0]["origin"] == "achado"
     assert ia.corpos[1]["facetIds"][-1] == "hard_conhecimento:h1"

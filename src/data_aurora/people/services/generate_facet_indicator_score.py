@@ -180,6 +180,10 @@ class GenerateFacetIndicatorScore:
             body["scoreVersion"] = score_version
             if extraction_version:
                 body["extractionVersion"] = extraction_version
+            # Nível de cargo da pessoa (1 a 6), quando o People o informa: a IA calcula com ele a nota do Modelo C.
+            position_level = entrada.body.get("positionLevel")
+            if isinstance(position_level, int) and not isinstance(position_level, bool) and 1 <= position_level <= 6:
+                body["positionLevel"] = position_level
             facets = _facets_of(body)
             if not facets:
                 return self._skip(conversation_id, "sem_facetas")
