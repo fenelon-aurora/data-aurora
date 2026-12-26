@@ -24,6 +24,8 @@ EVENT_RESULT_ANALYSIS = "ia.result.analysis"
 # internet) e tempo 2 (faixa da pessoa), na mesma Lambda de worker.
 EVENT_HARD_SKILL_REFERENCE = "ia.hard_skill.reference"
 EVENT_HARD_SKILL_BAND = "ia.hard_skill.band"
+# Modelo A com indicadores (ia-aurora `docs/contracts/facet-indicator-score-internal.md`): mesma Lambda de worker.
+EVENT_FACET_INDICATOR_SCORE = "ia.facet.indicator_score"
 READ_TIMEOUT_SECONDS = 310.0
 
 

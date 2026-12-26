@@ -26,6 +26,7 @@ Nada aqui importa Airflow.
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -36,6 +37,7 @@ from data_aurora.people.services.facet_rubric_stages import (
     manager_reading_summary,
     stage_summary,
 )
+from data_aurora.people.services.generate_facet_indicator_score import facet_indicator_score_summary
 from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
 from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
 from data_aurora.people.services.generate_result_analysis import result_analysis_summary
@@ -92,6 +94,13 @@ def _etapa(stage: int) -> Callable[[Any, ContextoPasso], dict]:
     return executar
 
 
+def _nota_indicadores(container: Any, ctx: ContextoPasso) -> dict:
+    # Modelo A com indicadores (nota em sombra na `facet_score`): só com `ESTEIRA_NOTA_INDICADORES=1`.
+    r = container.generate_facet_indicator_score.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                         max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
+    return facet_indicator_score_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
 def _ler_gestor(container: Any, ctx: ContextoPasso) -> dict:
     r = container.generate_manager_reading.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
                                                    max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
@@ -130,21 +139,39 @@ def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
 
 # Ordem (README, "Esteira de geração"): evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard →
 # faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução). Passo novo = uma linha aqui.
-PASSOS: tuple[Passo, ...] = (
-    Passo("evidencia", _evidencia, peso=0),
-    Passo("etapa_1", _etapa(1), depende_de=("evidencia",)),
-    Passo("ler_gestor", _ler_gestor),
-    Passo("etapa_2", _etapa(2), depende_de=("etapa_1", "ler_gestor")),
-    Passo("etapa_3", _etapa(3), depende_de=("etapa_2",)),
-    # Hard skill por faixa (frente HARD). A faixa precisa da referência atual: referência em falha pula a faixa;
-    # referência sem nada a fazer, não. A análise e a Minha Evolução nunca esperam por elas.
-    Passo("referencia_hard", _referencia_hard),
-    Passo("faixa_hard", _faixa_hard, depende_de=("referencia_hard",)),
-    # A nota já gravada (a da etapa 1 basta) é entrada válida: a análise roda mesmo com etapa anterior em falha.
-    Passo("analise", _analise),
-    # Minha Evolução (frente EVOL): depois da análise por pessoa, na mesma geração; pulada se a análise falhar.
-    Passo("evolucao", _evolucao, depende_de=("analise",)),
-)
+# Modelo A com indicadores: a rota da IA só existe em dev por enquanto, então o passo só entra na lista com
+# `ESTEIRA_NOTA_INDICADORES=1` (lido do ambiente ao importar; desligado, a lista é a de sempre). Peso 0,2: cerca de um
+# quinto do custo por faceta da etapa 1.
+VARIAVEL_NOTA_INDICADORES = "ESTEIRA_NOTA_INDICADORES"
+PASSO_NOTA_INDICADORES = Passo("nota_indicadores", _nota_indicadores, depende_de=("evidencia",), peso=0.2)
+
+
+def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
+    valor = (os.environ if ambiente is None else ambiente).get(VARIAVEL_NOTA_INDICADORES, "")
+    return valor.strip().lower() in ("1", "true", "sim")
+
+
+def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
+    extra = (PASSO_NOTA_INDICADORES,) if com_nota_indicadores else ()
+    return (
+        Passo("evidencia", _evidencia, peso=0),
+        Passo("etapa_1", _etapa(1), depende_de=("evidencia",)),
+        *extra,
+        Passo("ler_gestor", _ler_gestor),
+        Passo("etapa_2", _etapa(2), depende_de=("etapa_1", "ler_gestor")),
+        Passo("etapa_3", _etapa(3), depende_de=("etapa_2",)),
+        # Hard skill por faixa (frente HARD). A faixa precisa da referência atual: referência em falha pula a faixa;
+        # referência sem nada a fazer, não. A análise e a Minha Evolução nunca esperam por elas.
+        Passo("referencia_hard", _referencia_hard),
+        Passo("faixa_hard", _faixa_hard, depende_de=("referencia_hard",)),
+        # A nota já gravada (a da etapa 1 basta) é entrada válida: a análise roda mesmo com etapa anterior em falha.
+        Passo("analise", _analise),
+        # Minha Evolução (frente EVOL): depois da análise por pessoa, na mesma geração; pulada se a análise falhar.
+        Passo("evolucao", _evolucao, depende_de=("analise",)),
+    )
+
+
+PASSOS: tuple[Passo, ...] = passos_da_esteira(nota_indicadores_ligada())
 NOMES: tuple[str, ...] = tuple(p.nome for p in PASSOS)
 
 

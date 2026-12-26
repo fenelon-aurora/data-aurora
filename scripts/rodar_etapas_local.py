@@ -39,6 +39,9 @@ referência atual (US$ 0,02 por item, nunca medido). Sem `--executar`, os dois s
 contagem mostra também quantos itens esperam a referência (`waiting_reference`). Os dois rodam depois da etapa 3 e
 antes da análise; `faixa_hard` depende de `referencia_hard` (referência em falha pula a faixa; sem nada a fazer, não).
 A análise e a Minha Evolução nunca esperam pelos passos de hard skill.
+
+`ESTEIRA_NOTA_INDICADORES=1` acrescenta o passo `nota_indicadores` (Modelo A com indicadores, nota em sombra; rota da
+IA só em dev), logo depois de `etapa_1`: `--passos nota_indicadores` roda só ele (US$ 0,01 por faceta, nunca medido).
 """
 from __future__ import annotations
 

@@ -95,6 +95,25 @@ class FacetRubricScorerPort(Protocol):
     def rubric_score(self, body: dict) -> dict: ...
 
 
+class FacetIndicatorScorePeoplePort(FacetScorePeoplePort, Protocol):
+    """Modelo A com indicadores: pendentes, entrada (`evidenceDigest`, `extractionVersion`) e gravação são as rotas do
+    Modelo A (`facet-score`); os textos vêm da entrada da etapa 1 do avaliador de rubrica (`facet-rubric-score-input`,
+    que é o `facet-evidence-input` com as linhas ativas e o `origin` de cada trecho)."""
+
+    def get_facet_rubric_score_input(
+        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1
+    ) -> FacetEvidenceInput: ...
+
+
+class FacetIndicatorScorerPort(Protocol):
+    """O Modelo A com indicadores (a IA). `facet_indicator_score` levanta `ExtractionVersionMismatchError` quando a
+    `scoreVersion` mudou (409 `score_version_mismatch`)."""
+
+    def facet_indicator_score_version(self) -> str: ...
+
+    def facet_indicator_score(self, body: dict) -> dict: ...
+
+
 class ManagerReadingPeoplePort(Protocol):
     """Rotas internas da leitura da conversa do gestor (`facet-rubric-score-stages.md` §2.1 e §2.3). A entrada usa
     `FacetEvidenceInput` (corpo opaco; `reason` `not_found` ou `not_eligible`)."""

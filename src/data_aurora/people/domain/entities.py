@@ -158,6 +158,38 @@ class GenerateFacetScoreResult:
         return bool(self.processed or self.conflicts or self.errors)
 
 
+@dataclass(frozen=True)
+class GenerateFacetIndicatorScoreResult:
+    """Resumo de uma execução do Modelo A com indicadores (ia-aurora `facet-indicator-score-internal.md`).
+
+    Só ids, contagens e custo estimado. Conversa com faceta cuja extração falhou (`falhas` da IA) não é gravada e
+    conta em `errors`; `failed_facets` soma essas facetas."""
+
+    score_version: str
+    pending_total: int
+    listed: tuple[str, ...] = field(default_factory=tuple)
+    created: tuple[str, ...] = field(default_factory=tuple)
+    replaced: tuple[str, ...] = field(default_factory=tuple)
+    unchanged: tuple[str, ...] = field(default_factory=tuple)
+    conflicts: tuple[str, ...] = field(default_factory=tuple)
+    skipped: tuple[str, ...] = field(default_factory=tuple)
+    errors: tuple[str, ...] = field(default_factory=tuple)
+    # Listadas e não tocadas porque o teto de custo da execução foi atingido.
+    not_reached: tuple[str, ...] = field(default_factory=tuple)
+    failed_facets: int = 0
+    llm_calls: int = 0
+    estimated_cost_usd: float = 0.0
+    dry_run: bool = False
+
+    @property
+    def processed(self) -> tuple[str, ...]:
+        return self.created + self.replaced
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.processed or self.conflicts or self.errors)
+
+
 RUBRIC_SAVE_ACTIONS = ("created", "replaced", "merged", "unchanged")
 RUBRIC_PENDING_REASONS = ("nova", "versao", "entrada", "erro")
 

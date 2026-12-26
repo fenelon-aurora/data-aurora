@@ -43,6 +43,9 @@ HARD_SKILL_REFERENCE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-reference/ve
 HARD_SKILL_REFERENCE_PATH = "/api/v1/ia/internal/hard-skill-reference"
 HARD_SKILL_BAND_VERSION_PATH = "/api/v1/ia/internal/hard-skill-band/version"
 HARD_SKILL_BAND_PATH = "/api/v1/ia/internal/hard-skill-band"
+# Modelo A com indicadores (ia-aurora `docs/contracts/facet-indicator-score-internal.md`); por ora só em dev.
+FACET_INDICATOR_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/version"
+FACET_INDICATOR_SCORE_PATH = "/api/v1/ia/internal/facet-indicator-score"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -80,7 +83,9 @@ class IaHttpAdapter:
         result_analysis_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_reference_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_band_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        facet_indicator_score_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
+        self._facet_indicator_score_invoker = facet_indicator_score_invoker
         self._hard_skill_reference_invoker = hard_skill_reference_invoker
         self._hard_skill_band_invoker = hard_skill_band_invoker
         # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
@@ -321,3 +326,36 @@ class IaHttpAdapter:
     def hard_skill_band(self, body: dict) -> dict:
         """Tempo 2: faixa de uma pessoa × hard skill (`HardSkillBandInput` → `HardSkillBand`)."""
         return self._post_ou_invocar(HARD_SKILL_BAND_PATH, self._hard_skill_band_invoker, body)
+
+    # ---------------------------------------------------------------- Modelo A com indicadores
+
+    def facet_indicator_score_version(self) -> str:
+        """`scoreVersion` do Modelo A com indicadores (`GET .../facet-indicator-score/version`)."""
+        path = FACET_INDICATOR_SCORE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        version = str(_json(resp, path).get("scoreVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem scoreVersion", resp.status_code)
+        return version
+
+    def facet_indicator_score(self, body: dict) -> dict:
+        """Nota de um lote de facetas (`facetIds`) de uma conversa. Pela Lambda de worker (evento
+        `ia.facet.indicator_score`) quando configurada, senão pela rota HTTP. 409 `score_version_mismatch` vale para a
+        execução inteira; 502 `extraction_failed` (todas as facetas do lote falharam) sobe como `UpstreamError`."""
+        path = FACET_INDICATOR_SCORE_PATH
+        if self._facet_indicator_score_invoker is not None:
+            status, saida = self._facet_indicator_score_invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status = resp.status_code
+            if status == 200:
+                return _json(resp, path)
+            code, saida = _error_code(resp), {}
+        if status == 200:
+            return saida
+        if status == 409 and code == "score_version_mismatch":
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)

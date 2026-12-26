@@ -147,6 +147,7 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `IA_SERVICE_KEY_SECRET_ID` | `ia/prod/internal-service-key` (padrão: `ia/<ambiente>/internal-service-key`) | segredo JSON `{"service_key": "..."}` (aceita também `key`) enviado em `x-aurora-service-key` |
 | `HTTP_TIMEOUT_SECONDS` | `30` | timeout das chamadas HTTP |
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
+| `ESTEIRA_NOTA_INDICADORES` | `1` | liga o passo `nota_indicadores` da esteira (Modelo A com indicadores, nota em sombra na `facet_score`, ia-aurora `docs/contracts/facet-indicator-score-internal.md`), logo depois de `etapa_1` e dependente de `evidencia`. Desligado (padrão), o passo não entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): a rota da IA só existe em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, vai pela Lambda de worker com o evento `ia.facet.indicator_score`. Custo estimado: US$ 0,01 por faceta, nunca medido |
 
 ## Deploy
 
