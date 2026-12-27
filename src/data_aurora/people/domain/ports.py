@@ -18,6 +18,7 @@ from data_aurora.people.domain.entities import (
     SaveManagerReadingResult,
     SaveResultAnalysisResult,
 )
+from data_aurora.people.domain.facet_recalc import PendingFacetScoreRecalc, SaveFacetScoreRecalcResult
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion, ServiceHealth
 
 
@@ -74,14 +75,16 @@ class FacetRubricPeoplePort(Protocol):
     """Rotas internas da nota do avaliador de rubrica. A entrada usa `FacetEvidenceInput` (corpo opaco; `reason`
     `not_eligible` quando a evidência por faceta está atrasada ou, nas etapas 2 e 3, quando não há insumo novo).
 
-    `stage` 1 chama as rotas sem o parâmetro, como antes das três etapas."""
+    `stage` 1 chama as rotas sem o parâmetro, como antes das três etapas. `result_model` `b` (padrão) também: só o
+    Modelo E em sombra (`e`) leva `resultModel` na consulta (`CONTRATO-MODELOS-EFG.md` §1.4)."""
 
     def list_pending_facet_rubric_score(
-        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
+        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1,
+        result_model: str = "b",
     ) -> PendingFacetRubricScore: ...
 
     def get_facet_rubric_score_input(
-        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1
+        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1, result_model: str = "b"
     ) -> FacetEvidenceInput: ...
 
     def save_facet_rubric_score(self, conversation_id: str, body: dict) -> SaveFacetRubricResult: ...
@@ -90,7 +93,7 @@ class FacetRubricPeoplePort(Protocol):
 class FacetRubricScorerPort(Protocol):
     """O avaliador de rubrica (a IA). `rubric_score` levanta `ExtractionVersionMismatchError` quando a versão mudou."""
 
-    def rubric_score_version(self, stage: int = 1) -> RubricScorerVersion: ...
+    def rubric_score_version(self, stage: int = 1, result_model: str = "b") -> RubricScorerVersion: ...
 
     def rubric_score(self, body: dict) -> dict: ...
 
@@ -189,3 +192,22 @@ class ResultAnalysisVersionPort(Protocol):
     publicada. Opcional no analista: sem o método, a esteira enfileira sem versão."""
 
     def result_analysis_prompt_versions(self) -> dict[str, str] | None: ...
+
+
+class FacetScoreRecalcPeoplePort(Protocol):
+    """Recálculo dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.5): pendentes do ciclo por `calcVersion` e gravação
+    de `modeloF`/`modeloG`/`calcVersion` em `details`. Sem texto."""
+
+    def list_pending_facet_score_recalc(
+        self, cycle_id: str, *, calc_version: str, limit: int = 500
+    ) -> PendingFacetScoreRecalc: ...
+
+    def save_facet_score_recalc(self, cycle_id: str, body: dict) -> SaveFacetScoreRecalcResult: ...
+
+
+class FacetScoreRecalculatorPort(Protocol):
+    """A IA no recálculo de F e G (§2.4): versão do cálculo e recálculo de até 500 linhas, sem LLM."""
+
+    def facet_indicator_recalc_version(self) -> str: ...
+
+    def facet_indicator_recalculate(self, body: dict) -> dict: ...

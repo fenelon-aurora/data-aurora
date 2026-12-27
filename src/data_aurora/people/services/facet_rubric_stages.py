@@ -87,6 +87,9 @@ def stage_summary(result: GenerateFacetRubricScoreResult, cycle_id: str | None, 
         "estimated_cost_usd": result.estimated_cost_usd,
         "max_cost_usd": max_cost_usd,
         "changed": result.changed,
+        # Modelo E em sombra: o modelo e a rota ausente entram no resumo; o do B fica como antes.
+        **({"result_model": result.result_model, "route_unavailable": result.route_unavailable}
+           if result.result_model != "b" else {}),
     }
 
 

@@ -26,6 +26,13 @@ Etapas (ia-aurora `docs/contracts/facet-rubric-score-stages.md` §3): `stage` 1 
 nenhum parâmetro novo nas chamadas. Com 2 (+ conversa do gestor) ou 3 (+ validação do gestor): versão, pendentes e
 entrada levam `stage`; as facetas a avaliar são as de `facetIds` da entrada (só as com insumo novo); o corpo da IA e o
 PUT levam `stage`. 409 `not_eligible` na entrada é "nada a fazer nesta etapa": conta como ignorada, sem falhar.
+
+Modelo E em sombra (`CONTRATO-MODELOS-EFG.md` §1.5): a mesma instância com `result_model="e"`. Versão
+(`?resultModel=e`), pendentes e entrada (`resultModel=e` na consulta) e os corpos da IA e do PUT (`resultModel: "e"`)
+levam o modelo; com `b` (padrão) nenhuma chamada muda. Só no E: rota ausente na IA ou no People (404/405/501), ou IA
+que devolve para o E a mesma versão do B (ainda não conhece o modelo), é passo sem trabalho, com aviso; entrada que
+não volta com `resultModel: "e"` (People que ainda não conhece o modelo) é ignorada sem chamar a IA, para nada ser
+gravado na linha do B. 409 `not_eligible` (pessoa sem nível de cargo) conta como ignorada.
 """
 from __future__ import annotations
 
@@ -56,6 +63,11 @@ HARD_SKILL_PREFIX = "hard_conhecimento:"
 _SEM_CHAMADA = ("nao_avaliada", "sem_rubrica")
 _AUTH_STATUSES = (401, 403)
 _BUCKETS = ("created", "replaced", "merged", "unchanged", "conflict", "skipped", "error")
+RESULT_MODEL_B = "b"
+RESULT_MODEL_E = "e"
+RESULT_MODELS_RUBRIC = (RESULT_MODEL_B, RESULT_MODEL_E)
+# Rota ainda não publicada (Modelo E em sombra): passo sem trabalho, com aviso.
+_ROUTE_UNAVAILABLE_STATUSES = (404, 405, 501)
 
 
 def _facets_of(body: dict) -> list[str]:
@@ -125,9 +137,17 @@ class GenerateFacetRubricScore:
         *,
         cost_per_call_usd: float = COST_PER_LLM_CALL_USD,
         batch_size: int = BATCH_SIZE,
+        result_model: str = RESULT_MODEL_B,
     ) -> None:
         if not 1 <= batch_size <= BATCH_SIZE:
             raise ValueError(f"lote deve ter entre 1 e {BATCH_SIZE} facetas")
+        if result_model not in RESULT_MODELS_RUBRIC:
+            raise ValueError(f"modelo deve ser um de {RESULT_MODELS_RUBRIC}")
+        self._result_model = result_model
+        # Só o E leva o modelo nas chamadas; o B chama exatamente como antes.
+        self._por_modelo = {"result_model": result_model} if result_model != RESULT_MODEL_B else {}
+        self._corpo_modelo = {"resultModel": result_model} if result_model != RESULT_MODEL_B else {}
+        self._log_modelo = {"modelo_nota": result_model} if result_model != RESULT_MODEL_B else {}
         self._people = people
         self._scorer = scorer
         self._cost_per_call = cost_per_call_usd
@@ -151,25 +171,40 @@ class GenerateFacetRubricScore:
             raise ValueError("teto de custo deve ser maior que zero")
         cycle_id = (cycle_id or "").strip() or None
         with etapa(logger, "generate_facet_rubric_score", ciclo_id=cycle_id, limite=limit,
-                   teto_custo_usd=max_cost_usd, dry_run=dry_run, etapa=stage) as fim:
+                   teto_custo_usd=max_cost_usd, dry_run=dry_run, etapa=stage, **self._log_modelo) as fim:
             # Etapa 1 chama tudo sem `stage`, exatamente como antes das três etapas.
             por_etapa = {"stage": stage} if stage != 1 else {}
-            version = self._scorer.rubric_score_version(**por_etapa)
+            if self._por_modelo:
+                version = self._shadow_version(por_etapa)
+                if version is None:
+                    fim.update(pendentes=0, situacao="rota_indisponivel")
+                    return self._unavailable(stage, dry_run)
+            else:
+                version = self._scorer.rubric_score_version(**por_etapa)
             log_event(logger, "generate_facet_rubric_score.versao", rubric_score_version=version.rubric_score_version,
-                      modelo=version.model, variante=version.variant, etapa=stage)
-            pending = self._people.list_pending_facet_rubric_score(
-                rubric_score_version=version.rubric_score_version, cycle_id=cycle_id, limit=int(limit), **por_etapa
-            )
+                      modelo=version.model, variante=version.variant, etapa=stage, **self._log_modelo)
+            try:
+                pending = self._people.list_pending_facet_rubric_score(
+                    rubric_score_version=version.rubric_score_version, cycle_id=cycle_id, limit=int(limit),
+                    **por_etapa, **self._por_modelo,
+                )
+            except UpstreamError as exc:
+                if not self._por_modelo or exc.status not in _ROUTE_UNAVAILABLE_STATUSES:
+                    raise
+                log_event(logger, "generate_facet_rubric_score.rota_indisponivel", logging.WARNING, servico="people",
+                          status=exc.status, etapa=stage, **self._log_modelo)
+                fim.update(pendentes=0, situacao="rota_indisponivel")
+                return self._unavailable(stage, dry_run)
             listed = tuple(c.conversation_id for c in pending.conversations)
             motivos: dict[str, int] = {}
             for c in pending.conversations:
                 motivos[c.motivo] = motivos.get(c.motivo, 0) + 1
             log_event(logger, "generate_facet_rubric_score.pendentes", total=pending.total, listadas=len(listed),
-                      motivos=motivos, conversas=listed, etapa=stage)
+                      motivos=motivos, conversas=listed, etapa=stage, **self._log_modelo)
             if dry_run:
                 fim.update(pendentes=pending.total, listadas=len(listed))
                 return GenerateFacetRubricScoreResult(version.rubric_score_version, pending.total, listed,
-                                                      dry_run=True, stage=stage)
+                                                      dry_run=True, stage=stage, result_model=self._result_model)
 
             buckets: dict[str, list[str]] = {k: [] for k in _BUCKETS}
             with_facet_errors: list[str] = []
@@ -195,6 +230,7 @@ class GenerateFacetRubricScore:
                 conflicts=tuple(buckets["conflict"]), skipped=tuple(buckets["skipped"]),
                 errors=tuple(buckets["error"]), with_facet_errors=tuple(with_facet_errors),
                 not_reached=tuple(not_reached), llm_calls=calls, estimated_cost_usd=cost, stage=stage,
+                result_model=self._result_model,
             )
             fim.update(pendentes=pending.total, listadas=len(listed), processadas=len(result.processed),
                        sem_mudanca=len(result.unchanged), conflitos=len(result.conflicts),
@@ -206,6 +242,28 @@ class GenerateFacetRubricScore:
                 raise UpstreamError("facet_rubric_score", f"todas as {started} conversas falharam")
             return result
 
+    def _shadow_version(self, por_etapa: dict) -> RubricScorerVersion | None:
+        """Versão do modelo em sombra na IA. None (sem trabalho, com aviso) quando a rota não existe (404/405/501) ou
+        quando a IA devolve para ele a mesma versão do B: a IA ainda não conhece o modelo e avaliaria como o B."""
+        try:
+            version = self._scorer.rubric_score_version(**por_etapa, **self._por_modelo)
+            oficial = self._scorer.rubric_score_version(**por_etapa)
+        except UpstreamError as exc:
+            if exc.status not in _ROUTE_UNAVAILABLE_STATUSES:
+                raise
+            log_event(logger, "generate_facet_rubric_score.rota_indisponivel", logging.WARNING, servico="ia",
+                      status=exc.status, **self._log_modelo)
+            return None
+        if version.rubric_score_version == oficial.rubric_score_version:
+            log_event(logger, "generate_facet_rubric_score.rota_indisponivel", logging.WARNING, servico="ia",
+                      motivo="versao_igual_a_do_b", **self._log_modelo)
+            return None
+        return version
+
+    def _unavailable(self, stage: int, dry_run: bool) -> GenerateFacetRubricScoreResult:
+        return GenerateFacetRubricScoreResult("", 0, dry_run=dry_run, stage=stage, result_model=self._result_model,
+                                              route_unavailable=True)
+
     def _process(
         self, conversation: PendingRubricConversation, version: RubricScorerVersion, stage: int = 1
     ) -> tuple[str, int, int]:
@@ -215,12 +273,20 @@ class GenerateFacetRubricScore:
         calls = 0
         try:
             entrada = self._people.get_facet_rubric_score_input(
-                conversation_id, rubric_score_version=version.rubric_score_version, **por_etapa
+                conversation_id, rubric_score_version=version.rubric_score_version, **por_etapa, **self._por_modelo
             )
             if entrada.body is None:
-                # Etapas 2 e 3: 409 `not_eligible` = sem insumo novo nesta etapa (nada a fazer).
+                # Etapas 2 e 3: 409 `not_eligible` = sem insumo novo nesta etapa (nada a fazer). Modelo E: também a
+                # pessoa sem nível de cargo.
                 log_event(logger, "generate_facet_rubric_score.conversa", logging.WARNING,
-                          conversa_id=conversation_id, acao="ignorada", motivo=entrada.reason, **_tag(stage))
+                          conversa_id=conversation_id, acao="ignorada", motivo=entrada.reason, **_tag(stage),
+                          **self._log_modelo)
+                return "skipped", 0, 0
+            if self._corpo_modelo and entrada.body.get("resultModel") != self._result_model:
+                # People que ainda não conhece o modelo devolve a entrada do B: não chama a IA nem grava.
+                log_event(logger, "generate_facet_rubric_score.conversa", logging.WARNING,
+                          conversa_id=conversation_id, acao="ignorada", motivo="entrada_sem_result_model",
+                          **_tag(stage), **self._log_modelo)
                 return "skipped", 0, 0
             facets = self._facets_to_score(conversation, entrada, stage)
             if not facets:
@@ -259,6 +325,7 @@ class GenerateFacetRubricScore:
                 "rubricDigest": str(meta.get("rubricDigest") or version.rubric_digest),
                 "rows": rows,
                 **por_etapa,
+                **self._corpo_modelo,
             }
             gravacao = self._people.save_facet_rubric_score(conversation_id, corpo)
         except UpstreamError as exc:
@@ -279,7 +346,7 @@ class GenerateFacetRubricScore:
         log_event(logger, "generate_facet_rubric_score.conversa", conversa_id=conversation_id, acao=gravacao.action,
                   motivo=conversation.motivo, facetas=len(rows), facetas_em_erro=facet_errors,
                   lotes_com_falha=failed_batches, linhas=gravacao.rows, chamadas_llm=calls, **_tag(stage),
-                  **_stage_counts(rows, stage))
+                  **_stage_counts(rows, stage), **self._log_modelo)
         return gravacao.action, calls, facet_errors
 
     @staticmethod
@@ -304,7 +371,8 @@ class GenerateFacetRubricScore:
         Falha da chamada (rede, 5xx, prazo) vira linhas `erro`; corpo recusado (400), versão que mudou (409) e chave
         recusada sobem."""
         try:
-            saida = self._scorer.rubric_score({**body, "facetIds": batch, **({"stage": stage} if stage != 1 else {})})
+            saida = self._scorer.rubric_score({**body, "facetIds": batch, **({"stage": stage} if stage != 1 else {}),
+                                               **self._corpo_modelo})
         except UpstreamError as exc:
             # 400 é corpo recusado: não muda tentando de novo, então a conversa inteira vira erro e nada é gravado.
             if exc.status in _AUTH_STATUSES or exc.status == 400:

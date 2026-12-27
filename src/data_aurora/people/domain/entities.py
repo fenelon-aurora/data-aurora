@@ -291,6 +291,10 @@ class GenerateFacetRubricScoreResult:
     dry_run: bool = False
     # 1 = só o colaborador; 2 = + conversa do gestor; 3 = + validação do gestor (`facet-rubric-score-stages.md`).
     stage: int = 1
+    # Modelo da nota (`b` = oficial; `e` = Modelo E em sombra, `CONTRATO-MODELOS-EFG.md` §1.5).
+    result_model: str = "b"
+    # Modelo em sombra sem a rota na IA ou no People (404/405/501), ou IA que ainda não conhece o modelo: sem trabalho.
+    route_unavailable: bool = False
 
     @property
     def processed(self) -> tuple[str, ...]:
@@ -379,7 +383,7 @@ RESULT_ANALYSIS_STATUSES = ("ready", "failed")
 # não manda o campo; com `b` nenhuma chamada leva o campo (ficam como antes). Não confundir com `model` da análise, que
 # é o modelo de linguagem que a escreveu.
 RESULT_MODEL_OFFICIAL = "b"
-RESULT_MODELS = ("b", "a", "c", "d")
+RESULT_MODELS = ("b", "a", "c", "d", "e", "f", "g")
 
 
 @dataclass(frozen=True)

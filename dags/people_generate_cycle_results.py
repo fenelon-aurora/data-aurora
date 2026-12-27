@@ -4,7 +4,10 @@
 Uma execução = um ciclo (`cycle_id` obrigatório: nunca roda em todos). Uma tarefa por passo de
 `data_aurora.esteira.PASSOS`, na ordem da lista (evidência → etapa 1 → leitura do gestor → etapas 2 e 3 → análise por
 pessoa → os passos que as outras frentes acrescentarem), mais `resumo` no fim. Acrescentar um passo é uma linha em
-`PASSOS`; esta DAG cria a tarefa sozinha.
+`PASSOS`; esta DAG cria a tarefa sozinha. Com `ESTEIRA_NOTA_INDICADORES=1` (lida do ambiente ao importar) entram também
+os passos em sombra: `nota_indicadores` e `etapa_1_e` depois da etapa 1; `nota_indicadores_etapa2`,
+`nota_indicadores_etapa3`, `recalcular_fg` (Modelos F e G, sem LLM) e `etapa_2_e`/`etapa_3_e` (Modelo E) depois da
+etapa 3. `ESTEIRA_ANALISE_MODELOS` escolhe os modelos em sombra da análise (padrão `a,c,d` com a nota ligada).
 
 Disparo:
 - `people_close_expired_collections` dispara uma execução por ciclo (`TriggerDagRunOperator` com `conf`

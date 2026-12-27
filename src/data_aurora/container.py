@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from data_aurora.esteira import nota_indicadores_ligada
+from data_aurora.esteira import modelos_da_analise
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import (
     EVENT_FACET_INDICATOR_SCORE,
@@ -28,6 +28,7 @@ from data_aurora.people.services.generate_hard_skill_knowledge import GenerateHa
 from data_aurora.people.services.generate_hard_skill_reference import GenerateHardSkillReference
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
 from data_aurora.people.services.generate_result_analysis import COST_PER_EVOLUTION_USD, GenerateResultAnalysis
+from data_aurora.people.services.recalculate_facet_score_fg import RecalculateFacetScoreFG
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
@@ -66,6 +67,10 @@ class Container:
     generate_facet_indicator_stage_score: GenerateFacetIndicatorStageScore | None = None
     # Conhecimento observado da hard skill (passo `conhecimento_hard`, fora da nota de rubrica).
     generate_hard_skill_knowledge: GenerateHardSkillKnowledge | None = None
+    # Modelo E em sombra (passos `etapa_1_e`/`_2_e`/`_3_e`): o caso de uso do B com `result_model="e"`.
+    generate_facet_rubric_score_e: GenerateFacetRubricScore | None = None
+    # Modelos F e G (passo `recalcular_fg`): recálculo sem LLM das linhas da nota com indicadores.
+    recalculate_facet_score_fg: RecalculateFacetScoreFG | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -151,9 +156,9 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_facet_rubric_score=GenerateFacetRubricScore(people, ia),
             generate_manager_reading=GenerateManagerReading(people, ia),
             # Onde a nota com indicadores está ligada (Modelos A, C e D), as análises desses modelos entram na fila
-            # junto com as do oficial: nada depende de alguém abrir a tela do modelo.
-            generate_result_analysis=GenerateResultAnalysis(
-                people, ia, shadow_models=("a", "c", "d") if nota_indicadores_ligada() else ()),
+            # junto com as do oficial: nada depende de alguém abrir a tela do modelo. `ESTEIRA_ANALISE_MODELOS`
+            # escolhe outros (E, F e G só entram se listados).
+            generate_result_analysis=GenerateResultAnalysis(people, ia, shadow_models=modelos_da_analise()),
             cycles_to_generate=CyclesToGenerate(people),
             consumo_ia=ia,
             generate_minha_evolucao=GenerateResultAnalysis(
@@ -163,6 +168,8 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_facet_indicator_score=GenerateFacetIndicatorScore(people, ia),
             generate_facet_indicator_stage_score=GenerateFacetIndicatorStageScore(people, ia),
             generate_hard_skill_knowledge=GenerateHardSkillKnowledge(people, ia),
+            generate_facet_rubric_score_e=GenerateFacetRubricScore(people, ia, result_model="e"),
+            recalculate_facet_score_fg=RecalculateFacetScoreFG(people, ia),
         )
         logger.info("Completed build_container")
         return container

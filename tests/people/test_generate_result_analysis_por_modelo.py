@@ -98,11 +98,11 @@ def test_b_explicito_e_ausente_gravam_o_mesmo_corpo_sem_o_campo_mesmo_se_a_ia_ec
 
 
 def test_modelo_desconhecido_e_ignorado_sem_chamar_a_ia():
-    people, ia = FakePeople([pedido("u1", "e"), pedido("u2", "c")]), FakeIa()
+    people, ia = FakePeople([pedido("u1", "z"), pedido("u2", "c")]), FakeIa()
     r = GenerateResultAnalysis(people, ia).execute(cycle_id="c1")
-    assert r.skipped == ("c1:u1:me",) and r.ready == ("c1:u2:mc",)
+    assert r.skipped == ("c1:u1:mz",) and r.ready == ("c1:u2:mc",)
     assert [e["userId"] for e in ia.entradas] == ["u2"] and len(people.puts) == 1
-    assert r.generated_by_model == {"e": 0, "c": 1}
+    assert r.generated_by_model == {"z": 0, "c": 1}
 
 
 def test_dry_run_conta_os_modelos_listados_sem_gerar():

@@ -52,6 +52,15 @@ A mesma variável acrescenta, depois de `etapa_3`, `nota_indicadores_etapa2` (+ 
 por faceta com material novo, US$ 0,01 por faceta, nunca medido. Só contar os pendentes das duas etapas:
     ESTEIRA_NOTA_INDICADORES=1 ... python scripts/rodar_etapas_local.py --cycle-id <uuid> \
         --passos nota_indicadores_etapa2,nota_indicadores_etapa3
+
+Com a mesma variável entram os modelos em sombra de `CONTRATO-MODELOS-EFG.md`: `etapa_1_e` (logo depois de
+`nota_indicadores`), `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`), o
+avaliador de rubrica com `resultModel=e` (US$ 0,05 por chamada, como o B); e `recalcular_fg` (depois de
+`nota_indicadores_etapa3`), o recálculo sem LLM dos Modelos F e G em lotes de até 500 linhas (custo zero). Rota ainda
+não publicada na IA ou no People = passo sem trabalho. Só contar os pendentes deles:
+    ESTEIRA_NOTA_INDICADORES=1 ... python scripts/rodar_etapas_local.py --cycle-id <uuid> \
+        --passos etapa_1_e,etapa_2_e,etapa_3_e,recalcular_fg
+`ESTEIRA_ANALISE_MODELOS` (ex.: `a,c,d,e,f,g`) escolhe os modelos cujas análises o passo `analise` enfileira.
 """
 from __future__ import annotations
 

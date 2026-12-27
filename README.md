@@ -106,6 +106,32 @@ people_close_expired_collections (00:05)
   vai, para o People registrar a execução da etapa). O resumo conta `sem_insumo_rows` e `team_lock_rows`
   (`travaEquipe`). US$ 0,01 por faceta levada ao LLM (nunca medido); peso 0,2 cada (a razão da etapa 1 contra o
   avaliador, cujas etapas 2 e 3 têm peso 1). Caso de uso: `people/services/generate_facet_indicator_stage_score.py`.
+- **Modelo E em sombra (só com `ESTEIRA_NOTA_INDICADORES=1`; `CONTRATO-MODELOS-EFG.md` §1.5):** `etapa_1_e` (logo
+  depois de `nota_indicadores`; depende de `evidencia`), e depois de `nota_indicadores_etapa3`/`recalcular_fg`,
+  `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`). O mesmo caso de uso do
+  avaliador de rubrica (`generate_facet_rubric_score.py`) com `result_model="e"`: versão
+  `GET .../facet-rubric-score/version?[stage=N&]resultModel=e`, pendentes `GET /internal/facet-rubric-score/pending?
+  rubricScoreVersion=&limit=&cycleId=&[stage=N&]resultModel=e`, entrada
+  `GET /internal/conversations/:id/facet-rubric-score-input?rubricScoreVersion=&[stage=N&]resultModel=e`, IA (mesmo
+  evento `ia.facet.rubric_score` ou `POST .../facet-rubric-score`) com `resultModel: "e"` no corpo, gravação
+  `PUT /internal/conversations/:id/facet-rubric-score` com `resultModel: "e"`. Para o B nenhuma chamada muda. Rota
+  ausente (404/405/501) ou IA que devolve para o E a mesma versão do B = sem trabalho, com aviso; entrada sem
+  `resultModel: "e"` (People que não conhece o E) é ignorada sem chamar a IA; 409 `not_eligible` (sem nível de cargo)
+  é ignorada. US$ 0,05 por chamada e os mesmos pesos das etapas do B. Resumo com `result_model` e
+  `route_unavailable`.
+- **Modelos F e G (só com `ESTEIRA_NOTA_INDICADORES=1`; §2.6):** `recalcular_fg`, depois de `nota_indicadores_etapa3`
+  e sem depender dela (recalcula o que já está gravado; linha gravada depois volta como pendente). Fluxo:
+  `GET /api/v1/ia/internal/facet-indicator-score/recalculate/version` (`calcVersion`) →
+  `GET /internal/cycles/:cycleId/facet-score/recalc-pending?calcVersion=&limit=500` → IA
+  `POST .../facet-indicator-score/recalculate` (`{calcVersion, rows: [{key, facetId, positionLevel, indicadores}]}`,
+  até 500 linhas) → `PUT /internal/cycles/:cycleId/facet-score/recalc` (`{calcVersion, rows: [{key, modeloF,
+  modeloG}]}`), em voltas até não haver pendentes. Sem LLM: custo zero, peso 0. Rota ausente = sem trabalho, com
+  aviso; lote em falha para a execução (falha sem nada gravado faz o passo falhar). Resumo: `pending_total`,
+  `recalculated`, `without_position_level`, `without_result`, `ignored`, `errors`. Caso de uso:
+  `people/services/recalculate_facet_score_fg.py`.
+- **Análise por modelo:** `ESTEIRA_ANALISE_MODELOS` (ex.: `a,c,d,e,f,g`) escolhe os modelos em sombra cujas análises
+  entram na fila junto com as do oficial; valor inválido é ignorado com aviso. Sem a variável: `a,c,d` com a nota com
+  indicadores ligada, nenhum com ela desligada.
 - **Regras:** todas as tarefas com `all_done` (passo sem trabalho ou em falha não impede os seguintes); passo cuja
   dependência falhou ou foi pulada é pulado (`skipped`); teto de custo da execução inteira repartido pelo `peso` entre
   o passo e os seguintes (o que um passo não gasta passa adiante; peso 0 = sem teto próprio, caso da evidência);
@@ -173,6 +199,7 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
 | `IA_RUBRIC_SCORE_LAMBDA` | `service-lb-ia-pa2-worker-dev` | Lambda de worker da IA: quando definida, as chamadas longas vão por invocação direta (300 s) em vez da rota HTTP (24 s), cada uma com o seu evento (`ia.facet.rubric_score`, `ia.manager.reading`, `ia.result.analysis`, `ia.hard_skill.reference`, `ia.hard_skill.band`, `ia.facet.indicator_score`, `ia.hard_skill.knowledge`) |
 | `ESTEIRA_NOTA_INDICADORES` | `1` | liga o passo `nota_indicadores` da esteira (Modelo A com indicadores, nota em sombra na `facet_score`, ia-aurora `docs/contracts/facet-indicator-score-internal.md`), logo depois de `etapa_1` e dependente de `evidencia`. Desligado (padrão), o passo não entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): a rota da IA só existe em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, vai pela Lambda de worker com o evento `ia.facet.indicator_score`. Custo estimado: US$ 0,01 por faceta, nunca medido. Liga também `nota_indicadores_etapa2` e `nota_indicadores_etapa3` (depois de `etapa_3`; ver "Esteira de geração") |
+| `ESTEIRA_ANALISE_MODELOS` | `a,c,d,e,f,g` | modelos em sombra cujas análises da Aurora o passo `analise` enfileira junto com as do oficial (lista separada por vírgula entre `a,c,d,e,f,g`; valor inválido é ignorado com aviso). Sem a variável (ou vazia): `a,c,d` com `ESTEIRA_NOTA_INDICADORES=1`, nenhum sem ela. Com `ESTEIRA_NOTA_INDICADORES=1` entram também os passos `etapa_1_e`, `etapa_2_e`, `etapa_3_e` (Modelo E) e `recalcular_fg` (Modelos F e G); ver "Esteira de geração" |
 
 ## Deploy
 

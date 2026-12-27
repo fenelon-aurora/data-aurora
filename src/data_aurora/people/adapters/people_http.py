@@ -46,6 +46,7 @@ from data_aurora.people.domain.entities import (
     SaveManagerReadingResult,
     SaveResultAnalysisResult,
 )
+from data_aurora.people.domain.facet_recalc import PendingFacetScoreRecalc, SaveFacetScoreRecalcResult
 from data_aurora.people.domain.hard_skill import (
     HardSkillInput,
     PendingHardSkillBand,
@@ -101,6 +102,9 @@ HARD_SKILL_BAND_SAVE_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}"
 # Conhecimento observado da hard skill (passo `conhecimento_hard`). Pendentes: `{id}` é o ciclo; gravação: a conversa.
 HARD_SKILL_KNOWLEDGE_PENDING_PATH = "/internal/cycles/{id}/hard-skill-knowledge/pending"
 HARD_SKILL_KNOWLEDGE_SAVE_PATH = "/internal/conversations/{id}/hard-skill-knowledge"
+# Recálculo sem LLM dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.5). `{id}` é o ciclo.
+FACET_SCORE_RECALC_PENDING_PATH = "/internal/cycles/{id}/facet-score/recalc-pending"
+FACET_SCORE_RECALC_SAVE_PATH = "/internal/cycles/{id}/facet-score/recalc"
 # People sem a rota de enfileirar publicada (ou ciclo inexistente): a esteira segue com o que já está na fila.
 _ENQUEUE_UNAVAILABLE_STATUSES = (404, 405, 501)
 # A entrada não é elegível: ciclo, perfil-alvo, participação ou resultado oficial ausente (404), visão sem
@@ -347,13 +351,17 @@ class PeopleHttpAdapter:
         return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
 
     def list_pending_facet_rubric_score(
-        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
+        self, *, rubric_score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1,
+        result_model: str = RESULT_MODEL_OFFICIAL,
     ) -> PendingFacetRubricScore:
         params: dict[str, str | int] = {"rubricScoreVersion": rubric_score_version, "limit": int(limit)}
         if cycle_id:
             params["cycleId"] = cycle_id
         if stage != 1:
             params["stage"] = int(stage)
+        # Modelo E em sombra (`CONTRATO-MODELOS-EFG.md` §1.4); o B chama sem o parâmetro, como antes.
+        if result_model != RESULT_MODEL_OFFICIAL:
+            params["resultModel"] = result_model
         path = FACET_RUBRIC_PENDING_PATH
         resp = self._request("GET", path, params=params)
         if resp.status_code != 200:
@@ -384,12 +392,15 @@ class PeopleHttpAdapter:
         )
 
     def get_facet_rubric_score_input(
-        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1
+        self, conversation_id: str, *, rubric_score_version: str, stage: int = 1,
+        result_model: str = RESULT_MODEL_OFFICIAL,
     ) -> FacetEvidenceInput:
         path = _conversation_path(FACET_RUBRIC_INPUT_PATH, conversation_id)
         params: dict[str, str | int] = {"rubricScoreVersion": rubric_score_version}
         if stage != 1:
             params["stage"] = int(stage)
+        if result_model != RESULT_MODEL_OFFICIAL:
+            params["resultModel"] = result_model
         resp = self._request("GET", path, params=params)
         if resp.status_code == 200:
             return FacetEvidenceInput(conversation_id, body=_json(resp, path))
@@ -771,3 +782,54 @@ class PeopleHttpAdapter:
         if action not in HARD_SKILL_KNOWLEDGE_SAVE_ACTIONS:
             raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
         return SaveHardSkillKnowledgeResult(action, rows=int(result.get("rows") or 0))
+
+    # ---------------------------------------------------------------- recálculo dos Modelos F e G (sem LLM)
+
+    def list_pending_facet_score_recalc(
+        self, cycle_id: str, *, calc_version: str, limit: int = 500
+    ) -> PendingFacetScoreRecalc:
+        """Linhas ativas `com_nota` do ciclo cujo `details.calcVersion` difere de `calc_version`. Só ids, nível de
+        cargo e graus dos indicadores (sem texto). 404/405/501 sobem com o status (o caso de uso decide)."""
+        path = _conversation_path(FACET_SCORE_RECALC_PENDING_PATH, cycle_id)
+        resp = self._request("GET", path, params={"calcVersion": calc_version, "limit": int(limit)})
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        rows = []
+        for r in body.get("rows") or []:
+            if not isinstance(r, dict) or not r.get("key") or not r.get("facetId"):
+                continue
+            nivel = r.get("positionLevel")
+            indicadores = r.get("indicadores")
+            rows.append({
+                "key": str(r["key"]),
+                "facetId": str(r["facetId"]),
+                "positionLevel": nivel if isinstance(nivel, int) and not isinstance(nivel, bool) else None,
+                "indicadores": dict(indicadores) if isinstance(indicadores, dict) else {},
+            })
+        return PendingFacetScoreRecalc(total=int(body.get("total", len(rows)) or 0), rows=tuple(rows))
+
+    def save_facet_score_recalc(self, cycle_id: str, body: dict) -> SaveFacetScoreRecalcResult:
+        """Grava `modeloF`, `modeloG` e `calcVersion` em `details` das linhas (`{calcVersion, rows: [{key, modeloF,
+        modeloG}]}`). A resposta não está fixada no contrato: aceita `updated` (ou `saved`/`rows`) e `ignored` (ou
+        `skipped`); sem contagem, conta as linhas enviadas como gravadas."""
+        path = _conversation_path(FACET_SCORE_RECALC_SAVE_PATH, cycle_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+
+        def contagem(*chaves: str) -> int | None:
+            for chave in chaves:
+                valor = result.get(chave)
+                if isinstance(valor, int) and not isinstance(valor, bool):
+                    return max(0, valor)
+                if isinstance(valor, list):
+                    return len(valor)
+            return None
+
+        ignored = contagem("ignored", "skipped") or 0
+        updated = contagem("updated", "saved", "rows")
+        if updated is None:
+            updated = max(0, len(body.get("rows") or []) - ignored)
+        return SaveFacetScoreRecalcResult(updated=updated, ignored=ignored)

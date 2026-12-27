@@ -47,6 +47,9 @@ HARD_SKILL_BAND_PATH = "/api/v1/ia/internal/hard-skill-band"
 # Modelo A com indicadores (ia-aurora `docs/contracts/facet-indicator-score-internal.md`); por ora só em dev.
 FACET_INDICATOR_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/version"
 FACET_INDICATOR_SCORE_PATH = "/api/v1/ia/internal/facet-indicator-score"
+# Recálculo sem LLM dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.4): só HTTP (nenhuma chamada ao LLM).
+FACET_INDICATOR_RECALC_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/recalculate/version"
+FACET_INDICATOR_RECALC_PATH = "/api/v1/ia/internal/facet-indicator-score/recalculate"
 # Conhecimento observado da hard skill, passo próprio (`conhecimento_hard`), fora da nota de rubrica.
 HARD_SKILL_KNOWLEDGE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-knowledge/version"
 HARD_SKILL_KNOWLEDGE_PATH = "/api/v1/ia/internal/hard-skill-knowledge"
@@ -177,13 +180,17 @@ class IaHttpAdapter:
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
 
-    def rubric_score_version(self, stage: int = 1) -> RubricScorerVersion:
+    def rubric_score_version(self, stage: int = 1, result_model: str = "b") -> RubricScorerVersion:
         """Versão do avaliador de rubrica (`docs/contracts/facet-rubric-score-internal.md` da ia-aurora).
 
         Etapas 2 e 3 (`facet-rubric-score-stages.md` §3.2): a versão inclui a etapa, pedida com `?stage=`. A etapa 1
-        chama a rota sem parâmetro, como sempre."""
+        chama a rota sem parâmetro, como sempre. Modelo E em sombra (`CONTRATO-MODELOS-EFG.md` §1.3): `?resultModel=e`;
+        o B chama sem o parâmetro."""
         path = FACET_RUBRIC_SCORE_VERSION_PATH
-        resp = self._call("GET", path, params={"stage": int(stage)}) if stage != 1 else self._call("GET", path)
+        params: dict[str, str | int] = {"stage": int(stage)} if stage != 1 else {}
+        if result_model != "b":
+            params["resultModel"] = result_model
+        resp = self._call("GET", path, params=params) if params else self._call("GET", path)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         body = _json(resp, path)
@@ -400,3 +407,26 @@ class IaHttpAdapter:
         if status == 409:
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("knowledgeVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    # ---------------------------------------------------------------- recálculo dos Modelos F e G (sem LLM)
+
+    def facet_indicator_recalc_version(self) -> str:
+        """`calcVersion` do cálculo dos Modelos F e G (`GET .../facet-indicator-score/recalculate/version`). 404/405/501
+        sobem com o status (o caso de uso decide)."""
+        path = FACET_INDICATOR_RECALC_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        version = str(_json(resp, path).get("calcVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem calcVersion", resp.status_code)
+        return version
+
+    def facet_indicator_recalculate(self, body: dict) -> dict:
+        """Recalcula F e G de até 500 linhas (`{calcVersion?, rows: [{key, facetId, positionLevel, indicadores}]}` →
+        `{calcVersion, rows: [{key, modeloF, modeloG}]}`). Não chama LLM nem carrega texto."""
+        path = FACET_INDICATOR_RECALC_PATH
+        resp = self._call("POST", path, json=body)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        return _json(resp, path)

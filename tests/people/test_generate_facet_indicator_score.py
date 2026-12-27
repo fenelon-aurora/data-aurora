@@ -287,7 +287,9 @@ def test_variavel_liga_o_passo_logo_depois_da_etapa_1():
     ligada = [p.nome for p in passos_da_esteira(True)]
     assert "nota_indicadores" not in desligada
     assert ligada[0] == "evidencia" and ligada[ligada.index("etapa_1") + 1] == "nota_indicadores"
-    assert [n for n in ligada if not n.startswith("nota_indicadores")] == list(desligada)
+    # Os passos dos Modelos E, F e G (em sombra) também só entram com a variável.
+    sombra = ("nota_indicadores", "etapa_1_e", "etapa_2_e", "etapa_3_e", "recalcular_fg")
+    assert [n for n in ligada if not n.startswith(sombra)] == list(desligada)
     passo = next(p for p in passos_da_esteira(True) if p.nome == "nota_indicadores")
     assert passo.depende_de == ("evidencia",)
     # Sem a variável (ambiente dos testes), a lista importada é a de sempre.

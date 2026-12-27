@@ -26,6 +26,7 @@ Nada aqui importa Airflow.
 """
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -43,6 +44,10 @@ from data_aurora.people.services.generate_hard_skill_band import hard_skill_band
 from data_aurora.people.services.generate_hard_skill_knowledge import hard_skill_knowledge_summary
 from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
 from data_aurora.people.services.generate_result_analysis import result_analysis_summary
+from data_aurora.people.services.recalculate_facet_score_fg import recalc_fg_summary
+from data_aurora.shared.logging import get_logger, log_event
+
+logger = get_logger(__name__)
 
 # Situação de cada passo no resumo final.
 OK = "ok"
@@ -114,6 +119,24 @@ def _nota_indicadores_etapa(stage: int) -> Callable[[Any, ContextoPasso], dict]:
     return executar
 
 
+def _etapa_e(stage: int) -> Callable[[Any, ContextoPasso], dict]:
+    # Modelo E em sombra (`CONTRATO-MODELOS-EFG.md` §1.5): o caso de uso do B com `result_model="e"`; só com
+    # `ESTEIRA_NOTA_INDICADORES=1`.
+    def executar(container: Any, ctx: ContextoPasso) -> dict:
+        r = container.generate_facet_rubric_score_e.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                             max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run,
+                                                             stage=stage)
+        return stage_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+    return executar
+
+
+def _recalcular_fg(container: Any, ctx: ContextoPasso) -> dict:
+    # Modelos F e G (§2.6): recálculo sem LLM das linhas da nota com indicadores; só com `ESTEIRA_NOTA_INDICADORES=1`.
+    r = container.recalculate_facet_score_fg.execute(cycle_id=ctx.cycle_id, dry_run=ctx.dry_run)
+    return recalc_fg_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
 def _conhecimento_hard(container: Any, ctx: ContextoPasso) -> dict:
     # Conhecimento observado em cada hard skill (fora da nota de rubrica): é a linha que a faixa da hard skill usa.
     r = container.generate_hard_skill_knowledge.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
@@ -158,8 +181,8 @@ def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
 
 
 # Ordem (README, "Esteira de geração"): evidencia → conhecimento_hard → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
-# (com `ESTEIRA_NOTA_INDICADORES=1`: nota_indicadores logo depois de etapa_1; nota_indicadores_etapa2 e _etapa3 depois
-# de etapa_3) →
+# (com `ESTEIRA_NOTA_INDICADORES=1`: nota_indicadores e etapa_1_e logo depois de etapa_1; nota_indicadores_etapa2,
+# _etapa3, recalcular_fg, etapa_2_e e etapa_3_e depois de etapa_3) →
 # referencia_hard → faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução). Passo novo = uma
 # linha aqui.
 # Pesos: o conhecimento da hard skill saiu da etapa 1 (antes ia junto das facetas, como `hard_conhecimento:*`). Com
@@ -183,14 +206,29 @@ PASSOS_NOTA_INDICADORES_ETAPAS = (
 )
 
 
+# Modelo E (§1.5): o avaliador de rubrica com outro prompt, mesmo custo por chamada do B, então os mesmos pesos das
+# etapas do B (a etapa 1 do E também não avalia hard skill). Etapa 1 logo depois de `nota_indicadores`; 2 e 3 depois
+# de `nota_indicadores_etapa3`.
+PASSO_ETAPA_1_E = Passo("etapa_1_e", _etapa_e(1), depende_de=("evidencia",), peso=1.0 - PESO_CONHECIMENTO_HARD)
+PASSOS_ETAPAS_E = (
+    Passo("etapa_2_e", _etapa_e(2), depende_de=("ler_gestor", "etapa_1_e")),
+    Passo("etapa_3_e", _etapa_e(3), depende_de=("etapa_2_e",)),
+)
+# Modelos F e G (§2.6): depois de `nota_indicadores_etapa3`, sem depender dela (recalcula o que já está gravado; o que
+# a etapa gravar depois volta como pendente). Peso 0: custo de LLM zero, sem teto próprio.
+PASSO_RECALCULAR_FG = Passo("recalcular_fg", _recalcular_fg, peso=0)
+
+
 def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
     valor = (os.environ if ambiente is None else ambiente).get(VARIAVEL_NOTA_INDICADORES, "")
     return valor.strip().lower() in ("1", "true", "sim")
 
 
 def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
-    extra = (PASSO_NOTA_INDICADORES,) if com_nota_indicadores else ()
-    extra_etapas = PASSOS_NOTA_INDICADORES_ETAPAS if com_nota_indicadores else ()
+    extra = (PASSO_NOTA_INDICADORES, PASSO_ETAPA_1_E) if com_nota_indicadores else ()
+    extra_etapas = (
+        (*PASSOS_NOTA_INDICADORES_ETAPAS, PASSO_RECALCULAR_FG, *PASSOS_ETAPAS_E) if com_nota_indicadores else ()
+    )
     return (
         Passo("evidencia", _evidencia, peso=0),
         Passo("conhecimento_hard", _conhecimento_hard, depende_de=("evidencia",), peso=PESO_CONHECIMENTO_HARD),
@@ -210,6 +248,35 @@ def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
         # Minha Evolução (frente EVOL): depois da análise por pessoa, na mesma geração; pulada se a análise falhar.
         Passo("evolucao", _evolucao, depende_de=("analise",)),
     )
+
+
+# Modelos cujas análises da Aurora entram na fila junto com as do oficial (§3). `ESTEIRA_ANALISE_MODELOS`: lista
+# separada por vírgula entre `MODELOS_ANALISE_SOMBRA`; valor inválido é ignorado com aviso. Sem a variável (ou vazia):
+# `a,c,d` com a nota com indicadores ligada, nenhum com ela desligada.
+VARIAVEL_ANALISE_MODELOS = "ESTEIRA_ANALISE_MODELOS"
+MODELOS_ANALISE_SOMBRA = ("a", "c", "d", "e", "f", "g")
+MODELOS_ANALISE_PADRAO = ("a", "c", "d")
+
+
+def modelos_da_analise(ambiente: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    ambiente = os.environ if ambiente is None else ambiente
+    bruto = (ambiente.get(VARIAVEL_ANALISE_MODELOS) or "").strip()
+    if not bruto:
+        return MODELOS_ANALISE_PADRAO if nota_indicadores_ligada(ambiente) else ()
+    modelos: list[str] = []
+    invalidos = 0
+    for item in bruto.split(","):
+        modelo = item.strip().lower()
+        if not modelo:
+            continue
+        if modelo not in MODELOS_ANALISE_SOMBRA:
+            invalidos += 1
+        elif modelo not in modelos:
+            modelos.append(modelo)
+    if invalidos:
+        log_event(logger, "esteira.modelos_da_analise", logging.WARNING, variavel=VARIAVEL_ANALISE_MODELOS,
+                  invalidos=invalidos, validos=modelos)
+    return tuple(modelos)
 
 
 PASSOS: tuple[Passo, ...] = passos_da_esteira(nota_indicadores_ligada())
