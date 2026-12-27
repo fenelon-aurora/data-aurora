@@ -33,6 +33,12 @@ da geração única: por pessoa, depois os outros textos). A Minha Evolução te
 (`evolucao`, EVOL) e não é listada pela instância padrão; visão desconhecida é ignorada e contada. O resumo traz as
 contagens por visão (`by_view`).
 
+Modelo de nota (contrato da análise por modelo): cada pedido traz `resultModel` (`b`, o oficial, quando o People não
+manda). Ele vai na leitura da entrada e no corpo da gravação, para a análise cair na linha daquele modelo; com `b` o
+campo não vai em lugar nenhum e as chamadas ficam como antes. Modelo desconhecido: o pedido é ignorado e contado, sem
+chamar a IA (gravá-lo sem o campo escreveria na linha do `b`). O resumo traz as geradas por modelo
+(`generated_by_model`).
+
 Custo: `COST_PER_ANALYSIS_USD` por pessoa é estimativa medida por consumo em dev (15/12/2026), com preço não
 conferido (a IA faz até duas tentativas por análise e não devolve o consumo na resposta; ver a constante).
 Quando a soma estimada passa do teto, nenhum pedido novo
@@ -52,6 +58,8 @@ from data_aurora.people.domain.entities import (
     RESULT_ANALYSIS_STATUSES,
     RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,
     RESULT_ANALYSIS_VIEW_POR_PESSOA,
+    RESULT_MODEL_OFFICIAL,
+    RESULT_MODELS,
     EnqueueResultAnalysesResult,
     GenerateResultAnalysisResult,
     PendingResultAnalysis,
@@ -167,7 +175,8 @@ class GenerateResultAnalysis:
                                                     enqueue=enfileiramento, retry_failed=retry_failed,
                                                     prompt_version=versao,
                                                     views=self._views,
-                                                    by_view=_por_visao(pedidos, dict.fromkeys(sem_entrada, "skipped")))
+                                                    by_view=_por_visao(pedidos, dict.fromkeys(sem_entrada, "skipped")),
+                                                    generated_by_model=_geradas_por_modelo(pedidos, {}))
 
             buckets: dict[str, list[str]] = {k: [] for k in _BUCKETS}
             not_reached: list[str] = []
@@ -201,6 +210,7 @@ class GenerateResultAnalysis:
                 failure_reasons=motivos, llm_calls=calls, estimated_cost_usd=cost, enqueue=enfileiramento,
                 prompt_version=versao,
                 retry_failed=retry_failed, views=self._views, by_view=_por_visao(pedidos, desfecho),
+                generated_by_model=_geradas_por_modelo(pedidos, desfecho),
             )
             fim.update(enfileiramento=enfileiramento.status, enfileiradas=enfileiramento.enqueued,
                        pendentes=len(fila), listadas=len(listed), geradas=len(result.ready),
@@ -287,6 +297,10 @@ class GenerateResultAnalysis:
             log_event(logger, "generate_result_analysis.pedido", logging.WARNING, pedido=chave, visao=pedido.view,
                       acao="ignorada", motivo="view_not_implemented")
             return "skipped", 0, "", False
+        if pedido.result_model not in RESULT_MODELS:
+            log_event(logger, "generate_result_analysis.pedido", logging.WARNING, pedido=chave, acao="ignorada",
+                      motivo="result_model_unknown")
+            return "skipped", 0, "", False
         calls = 0
         try:
             entrada = self._people.get_result_analysis_input(pedido)
@@ -321,6 +335,10 @@ class GenerateResultAnalysis:
                 "targetLevel": pedido.target_level or None,
                 "inputDigest": digest,
             }
+            # Modelo de nota: grava na linha do modelo do pedido. Com `b` o corpo fica como antes (sem o campo).
+            corpo.pop("resultModel", None)
+            if pedido.result_model != RESULT_MODEL_OFFICIAL:
+                corpo["resultModel"] = pedido.result_model
             gravacao = self._people.save_result_analysis(pedido.cycle_id, corpo)
         except UpstreamError as exc:
             if exc.status in _AUTH_STATUSES:
@@ -334,7 +352,7 @@ class GenerateResultAnalysis:
             return "skipped", calls, "", False
         achados = sum(len(b.get("findings") or []) for b in saida.get("blocks") or [] if isinstance(b, dict))
         log_event(logger, "generate_result_analysis.pedido", pedido=chave, acao=status, motivo=motivo or None,
-                  achados=achados, vencida=gravacao.stale, chamadas_ia=calls)
+                  modelo_nota=pedido.result_model, achados=achados, vencida=gravacao.stale, chamadas_ia=calls)
         return status, calls, motivo, gravacao.stale
 
 
@@ -350,6 +368,14 @@ def _por_visao(pedidos: list[PendingResultAnalysis], desfecho: dict[str, str]) -
         c["listed"] += 1
         if p.key in desfecho:
             c[_DESFECHOS[desfecho[p.key]]] += 1
+    return saida
+
+
+def _geradas_por_modelo(pedidos: list[PendingResultAnalysis], desfecho: dict[str, str]) -> dict[str, int]:
+    """Geradas (`ready`) por modelo de nota, com cada modelo dos pedidos listados (só números)."""
+    saida: dict[str, int] = {}
+    for p in pedidos:
+        saida[p.result_model] = saida.get(p.result_model, 0) + (desfecho.get(p.key) == "ready")
     return saida
 
 
@@ -394,6 +420,8 @@ def result_analysis_summary(
         # não pedido ou rota antiga).
         "views": list(result.views),
         "by_view": {v: dict(c) for v, c in sorted(result.by_view.items())},
+        # Geradas por modelo de nota (`b` é o oficial; `a`, `c`, `d` só fora de produção).
+        "generated_by_model": dict(sorted(result.generated_by_model.items())),
         "cycle_views_enqueue": None if result.enqueue.cycle_views is None else {
             "enqueued": result.enqueue.cycle_views.enqueued,
             "already_pending": result.enqueue.cycle_views.already_pending,

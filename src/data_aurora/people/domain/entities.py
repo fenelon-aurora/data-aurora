@@ -375,6 +375,11 @@ RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO = "minha_evolucao"
 # CICLO: visões de ciclo com entrada no People e análise na IA (contrato Resultados v4, seção CICLO).
 RESULT_ANALYSIS_CYCLE_VIEWS = ("visao_geral", "entre_competencias", "entre_pessoas")
 RESULT_ANALYSIS_STATUSES = ("ready", "failed")
+# Modelo de nota da análise (`resultModel`; contrato da análise por modelo). `b` é o oficial e o padrão quando o People
+# não manda o campo; com `b` nenhuma chamada leva o campo (ficam como antes). Não confundir com `model` da análise, que
+# é o modelo de linguagem que a escreveu.
+RESULT_MODEL_OFFICIAL = "b"
+RESULT_MODELS = ("b", "a", "c", "d")
 
 
 @dataclass(frozen=True)
@@ -387,12 +392,16 @@ class PendingResultAnalysis:
     user_id: str = ""
     user_ids: tuple[str, ...] = field(default_factory=tuple)
     target_level: str = ""
+    # Modelo de nota (`resultModel` do item; ausente = `b`).
+    result_model: str = RESULT_MODEL_OFFICIAL
 
     @property
     def key(self) -> str:
-        """Identificação do pedido no log e no resumo (`ciclo:pessoa`, com o nível-alvo quando há)."""
+        """Identificação do pedido no log e no resumo (`ciclo:pessoa`, com o nível-alvo quando há e o modelo de nota
+        quando não é o `b`)."""
         alvo = self.user_id or ",".join(self.user_ids) or self.view
-        return f"{self.cycle_id}:{alvo}" + (f":n{self.target_level}" if self.target_level else "")
+        return (f"{self.cycle_id}:{alvo}" + (f":n{self.target_level}" if self.target_level else "")
+                + (f":m{self.result_model}" if self.result_model != RESULT_MODEL_OFFICIAL else ""))
 
 
 @dataclass(frozen=True)
@@ -469,6 +478,8 @@ class GenerateResultAnalysisResult:
     # Versão do prompt mandada no enfileiramento (`{visão: versão}`). None = não mandada (IA
     # sem a rota de versão, sem versão das visões desta instância, ou enfileiramento não chamado).
     prompt_version: dict[str, str] | None = None
+    # Análises geradas (`ready`) por modelo de nota, com cada modelo dos pedidos listados (só contagens).
+    generated_by_model: dict[str, int] = field(default_factory=dict)
 
     @property
     def processed(self) -> tuple[str, ...]:

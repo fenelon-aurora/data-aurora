@@ -25,6 +25,7 @@ from data_aurora.people.domain.entities import (
     ENQUEUE_ROUTE_UNAVAILABLE,
     MANAGER_READING_SAVE_ACTIONS,
     RESULT_ANALYSIS_STATUSES,
+    RESULT_MODEL_OFFICIAL,
     RUBRIC_PENDING_REASONS,
     RUBRIC_SAVE_ACTIONS,
     SAVE_ACTIONS,
@@ -549,6 +550,8 @@ class PeopleHttpAdapter:
                 user_id=str(i.get("userId") or ""),
                 user_ids=tuple(str(u) for u in i.get("userIds") or []),
                 target_level=str(i.get("targetLevel") or ""),
+                # Modelo de nota do pedido; People antigo não manda: `b`.
+                result_model=str(i.get("resultModel") or RESULT_MODEL_OFFICIAL).strip().lower(),
             )
             for i in body
             if isinstance(i, dict) and i.get("cycleId") and i.get("view")
@@ -563,6 +566,8 @@ class PeopleHttpAdapter:
             params["userIds"] = ",".join(pending.user_ids)
         if pending.target_level:
             params["targetLevel"] = pending.target_level
+        if pending.result_model != RESULT_MODEL_OFFICIAL:  # `b`: a consulta fica como antes, sem o campo
+            params["resultModel"] = pending.result_model
         resp = self._request("GET", path, params=params)
         if resp.status_code == 200:
             return FacetEvidenceInput(pending.key, body=_json(resp, path))
