@@ -46,7 +46,11 @@ from data_aurora.people.domain.entities import (
     SaveManagerReadingResult,
     SaveResultAnalysisResult,
 )
-from data_aurora.people.domain.facet_recalc import PendingFacetScoreRecalc, SaveFacetScoreRecalcResult
+from data_aurora.people.domain.facet_indicators import (
+    PendingFacetIndicators,
+    PendingFacetScoreCalc,
+    SaveFacetScoreCalcResult,
+)
 from data_aurora.people.domain.hard_skill import (
     HardSkillInput,
     PendingHardSkillBand,
@@ -102,9 +106,13 @@ HARD_SKILL_BAND_SAVE_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}"
 # Conhecimento observado da hard skill (passo `conhecimento_hard`). Pendentes: `{id}` é o ciclo; gravação: a conversa.
 HARD_SKILL_KNOWLEDGE_PENDING_PATH = "/internal/cycles/{id}/hard-skill-knowledge/pending"
 HARD_SKILL_KNOWLEDGE_SAVE_PATH = "/internal/conversations/{id}/hard-skill-knowledge"
-# Recálculo sem LLM dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.5). `{id}` é o ciclo.
-FACET_SCORE_RECALC_PENDING_PATH = "/internal/cycles/{id}/facet-score/recalc-pending"
-FACET_SCORE_RECALC_SAVE_PATH = "/internal/cycles/{id}/facet-score/recalc"
+# Extração de indicadores e cálculo das notas, separados (`docs/contrato-resultados-v4.md`, SEP.2 e SEP.3). `{id}` é o
+# ciclo nos pendentes e nas duas rotas do cálculo, e a conversa na entrada e na gravação da extração.
+FACET_INDICATORS_PENDING_PATH = "/internal/cycles/{id}/facet-indicators/pending"
+FACET_INDICATORS_INPUT_PATH = "/internal/conversations/{id}/facet-indicators-input"
+FACET_INDICATORS_SAVE_PATH = "/internal/conversations/{id}/facet-indicators"
+FACET_SCORE_CALC_PENDING_PATH = "/internal/cycles/{id}/facet-score/calc-pending"
+FACET_SCORE_CALC_SAVE_PATH = "/internal/cycles/{id}/facet-score/calc"
 # People sem a rota de enfileirar publicada (ou ciclo inexistente): a esteira segue com o que já está na fila.
 _ENQUEUE_UNAVAILABLE_STATUSES = (404, 405, 501)
 # A entrada não é elegível: ciclo, perfil-alvo, participação ou resultado oficial ausente (404), visão sem
@@ -286,14 +294,11 @@ class PeopleHttpAdapter:
         return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
 
     def list_pending_facet_score(
-        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
+        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50
     ) -> PendingFacetScore:
         params: dict[str, str | int] = {"scoreVersion": score_version, "limit": int(limit)}
         if cycle_id:
             params["cycleId"] = cycle_id
-        # Etapas 2 e 3 da nota com indicadores; a etapa 1 chama sem o parâmetro, como antes.
-        if stage != 1:
-            params["stage"] = int(stage)
         path = FACET_SCORE_PENDING_PATH
         resp = self._request("GET", path, params=params)
         if resp.status_code != 200:
@@ -315,12 +320,9 @@ class PeopleHttpAdapter:
             conversations=conversations,
         )
 
-    def get_facet_score_input(self, conversation_id: str, *, score_version: str, stage: int = 1) -> FacetEvidenceInput:
+    def get_facet_score_input(self, conversation_id: str, *, score_version: str) -> FacetEvidenceInput:
         path = _conversation_path(FACET_SCORE_INPUT_PATH, conversation_id)
-        params: dict[str, str | int] = {"scoreVersion": score_version}
-        if stage != 1:
-            params["stage"] = int(stage)
-        resp = self._request("GET", path, params=params)
+        resp = self._request("GET", path, params={"scoreVersion": score_version})
         if resp.status_code == 200:
             return FacetEvidenceInput(conversation_id, body=_json(resp, path))
         code = _error_code(resp)
@@ -335,9 +337,6 @@ class PeopleHttpAdapter:
         resp = self._request("PUT", path, json=body)
         if resp.status_code == 409:
             code = _error_code(resp)
-            # Etapas 2 e 3: 409 `not_eligible` na gravação = sem material novo (nada a fazer), como no avaliador.
-            if code == "not_eligible" and body.get("stage") in (2, 3):
-                return SaveFacetEvidenceResult("not_eligible")
             if code != "evidence_changed":
                 raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
             current = _json(resp, path).get("currentDigest")
@@ -783,53 +782,101 @@ class PeopleHttpAdapter:
             raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
         return SaveHardSkillKnowledgeResult(action, rows=int(result.get("rows") or 0))
 
-    # ---------------------------------------------------------------- recálculo dos Modelos F e G (sem LLM)
+    # ---------------------------------------------------------------- extração de indicadores (por etapa)
 
-    def list_pending_facet_score_recalc(
+    def list_pending_facet_indicators(
+        self, cycle_id: str, *, indicator_version: str, stage: int = 1, limit: int = 50
+    ) -> PendingFacetIndicators:
+        """Conversas do ciclo com a extração da etapa ausente ou desatualizada. 404 = ciclo inexistente."""
+        path = _conversation_path(FACET_INDICATORS_PENDING_PATH, cycle_id)
+        resp = self._request("GET", path, params={"stage": int(stage), "indicatorVersion": indicator_version,
+                                                  "limit": int(limit)})
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        conversations = tuple(
+            PendingConversation(
+                conversation_id=str(c["conversationId"]),
+                cycle_id=str(c.get("cycleId") or cycle_id),
+                company_id=str(c.get("companyId") or ""),
+                input_digest=str(c.get("evidenceDigest") or ""),
+            )
+            for c in body.get("conversations") or []
+            if isinstance(c, dict) and c.get("conversationId")
+        )
+        return PendingFacetIndicators(
+            indicator_version=str(body.get("indicatorVersion") or indicator_version),
+            total=int(body.get("total", len(conversations)) or 0),
+            conversations=conversations,
+        )
+
+    def get_facet_indicators_input(
+        self, conversation_id: str, *, indicator_version: str, stage: int = 1
+    ) -> FacetEvidenceInput:
+        path = _conversation_path(FACET_INDICATORS_INPUT_PATH, conversation_id)
+        resp = self._request("GET", path, params={"stage": int(stage), "indicatorVersion": indicator_version})
+        if resp.status_code == 200:
+            return FacetEvidenceInput(conversation_id, body=_json(resp, path))
+        code = _error_code(resp)
+        if resp.status_code == 404:
+            return FacetEvidenceInput(conversation_id, reason=code or "not_found")
+        if resp.status_code == 409 and code == "not_eligible":
+            return FacetEvidenceInput(conversation_id, reason=code)
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), resp.status_code)
+
+    def save_facet_indicators(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult:
+        """Grava a etapa inteira da conversa (faceta que não vier fica sem indicadores)."""
+        path = _conversation_path(FACET_INDICATORS_SAVE_PATH, conversation_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code == "evidence_changed":
+                current = _json(resp, path).get("currentDigest")
+                return SaveFacetEvidenceResult("conflict", current_digest=str(current or ""))
+            if code == "not_eligible":
+                return SaveFacetEvidenceResult("not_eligible")
+            raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+        action = str(result.get("action") or "")
+        if action not in SAVE_ACTIONS:
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
+
+    # ---------------------------------------------------------------- cálculo das notas A, C, D, F e G (sem LLM)
+
+    def list_pending_facet_score_calc(
         self, cycle_id: str, *, calc_version: str, limit: int = 500
-    ) -> PendingFacetScoreRecalc:
-        """Linhas ativas `com_nota` do ciclo cujo `details.calcVersion` difere de `calc_version`. Só ids, nível de
-        cargo e graus dos indicadores (sem texto). 404/405/501 sobem com o status (o caso de uso decide)."""
-        path = _conversation_path(FACET_SCORE_RECALC_PENDING_PATH, cycle_id)
+    ) -> PendingFacetScoreCalc:
+        """O que falta calcular, refletir ou retirar no ciclo. Só ids, nível de cargo e graus (sem texto).
+        `indicadores` `None` = nada a mandar à IA. 404/405/501 sobem com o status (o caso de uso decide)."""
+        path = _conversation_path(FACET_SCORE_CALC_PENDING_PATH, cycle_id)
         resp = self._request("GET", path, params={"calcVersion": calc_version, "limit": int(limit)})
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         body = _json(resp, path)
-        rows = []
-        for r in body.get("rows") or []:
-            if not isinstance(r, dict) or not r.get("key") or not r.get("facetId"):
-                continue
-            nivel = r.get("positionLevel")
-            indicadores = r.get("indicadores")
-            rows.append({
+        rows = tuple(
+            {
                 "key": str(r["key"]),
                 "facetId": str(r["facetId"]),
-                "positionLevel": nivel if isinstance(nivel, int) and not isinstance(nivel, bool) else None,
-                "indicadores": dict(indicadores) if isinstance(indicadores, dict) else {},
-            })
-        return PendingFacetScoreRecalc(total=int(body.get("total", len(rows)) or 0), rows=tuple(rows))
+                "positionLevel": r.get("positionLevel"),
+                "indicadores": dict(r["indicadores"]) if isinstance(r.get("indicadores"), dict) else None,
+            }
+            for r in body.get("rows") or []
+            if isinstance(r, dict) and r.get("key") and r.get("facetId")
+        )
+        skipped = body.get("skipped") if isinstance(body.get("skipped"), dict) else {}
+        return PendingFacetScoreCalc(
+            total=int(body.get("total", len(rows)) or 0), rows=rows,
+            other_model=int(skipped.get("otherModel") or 0), without_grades=int(skipped.get("withoutGrades") or 0),
+        )
 
-    def save_facet_score_recalc(self, cycle_id: str, body: dict) -> SaveFacetScoreRecalcResult:
-        """Grava `modeloF`, `modeloG` e `calcVersion` em `details` das linhas (`{calcVersion, rows: [{key, modeloF,
-        modeloG}]}`). A resposta não está fixada no contrato: aceita `updated` (ou `saved`/`rows`) e `ignored` (ou
-        `skipped`); sem contagem, conta as linhas enviadas como gravadas."""
-        path = _conversation_path(FACET_SCORE_RECALC_SAVE_PATH, cycle_id)
+    def save_facet_score_calc(self, cycle_id: str, body: dict) -> SaveFacetScoreCalcResult:
+        path = _conversation_path(FACET_SCORE_CALC_SAVE_PATH, cycle_id)
         resp = self._request("PUT", path, json=body)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         result = _json(resp, path)
-
-        def contagem(*chaves: str) -> int | None:
-            for chave in chaves:
-                valor = result.get(chave)
-                if isinstance(valor, int) and not isinstance(valor, bool):
-                    return max(0, valor)
-                if isinstance(valor, list):
-                    return len(valor)
-            return None
-
-        ignored = contagem("ignored", "skipped") or 0
-        updated = contagem("updated", "saved", "rows")
-        if updated is None:
-            updated = max(0, len(body.get("rows") or []) - ignored)
-        return SaveFacetScoreRecalcResult(updated=updated, ignored=ignored)
+        return SaveFacetScoreCalcResult(**{k: int(result.get(k) or 0)
+                                           for k in ("updated", "created", "retired", "ignored")})

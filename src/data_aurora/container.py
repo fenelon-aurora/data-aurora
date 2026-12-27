@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from data_aurora.esteira import modelos_da_analise
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import (
-    EVENT_FACET_INDICATOR_SCORE,
+    EVENT_FACET_INDICATORS,
     EVENT_HARD_SKILL_BAND,
     EVENT_HARD_SKILL_KNOWLEDGE,
     EVENT_HARD_SKILL_REFERENCE,
@@ -16,11 +16,11 @@ from data_aurora.ia.adapters.ia_lambda import (
 )
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
 from data_aurora.people.domain.entities import RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO
+from data_aurora.people.services.calculate_facet_scores import CalculateFacetScores
 from data_aurora.people.services.close_expired_collections import CloseExpiredCollections
 from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
-from data_aurora.people.services.generate_facet_indicator_score import GenerateFacetIndicatorScore
-from data_aurora.people.services.generate_facet_indicator_stage_score import GenerateFacetIndicatorStageScore
+from data_aurora.people.services.generate_facet_indicators import GenerateFacetIndicators
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_hard_skill_band import GenerateHardSkillBand
@@ -28,7 +28,6 @@ from data_aurora.people.services.generate_hard_skill_knowledge import GenerateHa
 from data_aurora.people.services.generate_hard_skill_reference import GenerateHardSkillReference
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
 from data_aurora.people.services.generate_result_analysis import COST_PER_EVOLUTION_USD, GenerateResultAnalysis
-from data_aurora.people.services.recalculate_facet_score_fg import RecalculateFacetScoreFG
 from data_aurora.people.services.send_deadline_reminders import SendDeadlineReminders
 from data_aurora.shared.adapters.secrets_manager import SecretsManagerAdapter
 from data_aurora.shared.adapters.ses_email import SesEmailAdapter
@@ -61,16 +60,14 @@ class Container:
     # Hard skill por faixa (pacote HARD): tempo 1 (referência) e tempo 2 (faixa da pessoa).
     generate_hard_skill_reference: GenerateHardSkillReference | None = None
     generate_hard_skill_band: GenerateHardSkillBand | None = None
-    # Modelo A com indicadores (nota em sombra; passo `nota_indicadores`, opcional por `ESTEIRA_NOTA_INDICADORES`).
-    generate_facet_indicator_score: GenerateFacetIndicatorScore | None = None
-    # Etapas 2 e 3 da nota com indicadores (mesma IA e mesmo evento da Lambda da etapa 1).
-    generate_facet_indicator_stage_score: GenerateFacetIndicatorStageScore | None = None
+    # Extração de indicadores (passos `indicadores_1|2|3`, opcionais por `ESTEIRA_NOTA_INDICADORES`).
+    generate_facet_indicators: GenerateFacetIndicators | None = None
     # Conhecimento observado da hard skill (passo `conhecimento_hard`, fora da nota de rubrica).
     generate_hard_skill_knowledge: GenerateHardSkillKnowledge | None = None
     # Modelo E em sombra (passos `etapa_1_e`/`_2_e`/`_3_e`): o caso de uso do B com `result_model="e"`.
     generate_facet_rubric_score_e: GenerateFacetRubricScore | None = None
-    # Modelos F e G (passo `recalcular_fg`): recálculo sem LLM das linhas da nota com indicadores.
-    recalculate_facet_score_fg: RecalculateFacetScoreFG | None = None
+    # Notas A, C, D, F e G a partir dos indicadores gravados, sem LLM (passo `calcular_notas`).
+    calculate_facet_scores: CalculateFacetScores | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -125,10 +122,10 @@ def build_container(settings: Settings | None = None) -> Container:
                                    event=EVENT_HARD_SKILL_BAND))
             if settings.ia_rubric_score_lambda else (None, None)
         )
-        # Modelo A com indicadores: também pela mesma Lambda de worker, com o evento `ia.facet.indicator_score`.
-        indicator_invoker = (
+        # Extração de indicadores: também pela mesma Lambda de worker, com o evento `ia.facet.indicators`.
+        indicators_invoker = (
             IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region,
-                                  event=EVENT_FACET_INDICATOR_SCORE)
+                                  event=EVENT_FACET_INDICATORS)
             if settings.ia_rubric_score_lambda else None
         )
         # Conhecimento observado da hard skill: também pela mesma Lambda de worker (`ia.hard_skill.knowledge`).
@@ -142,7 +139,7 @@ def build_container(settings: Settings | None = None) -> Container:
                            result_analysis_invoker=result_analysis_invoker,
                            hard_skill_reference_invoker=hard_reference_invoker,
                            hard_skill_band_invoker=hard_band_invoker,
-                           facet_indicator_score_invoker=indicator_invoker,
+                           facet_indicators_invoker=indicators_invoker,
                            hard_skill_knowledge_invoker=knowledge_invoker)
         # Soma o consumo que a IA informa nas respostas, por passo da esteira (D-07); não muda nenhuma chamada.
         ia = MedidorConsumoIA(ia)
@@ -165,11 +162,10 @@ def build_container(settings: Settings | None = None) -> Container:
                 people, ia, views=(RESULT_ANALYSIS_VIEW_MINHA_EVOLUCAO,), cost_per_analysis_usd=COST_PER_EVOLUTION_USD),
             generate_hard_skill_reference=GenerateHardSkillReference(people, ia),
             generate_hard_skill_band=GenerateHardSkillBand(people, ia),
-            generate_facet_indicator_score=GenerateFacetIndicatorScore(people, ia),
-            generate_facet_indicator_stage_score=GenerateFacetIndicatorStageScore(people, ia),
+            generate_facet_indicators=GenerateFacetIndicators(people, ia),
             generate_hard_skill_knowledge=GenerateHardSkillKnowledge(people, ia),
             generate_facet_rubric_score_e=GenerateFacetRubricScore(people, ia, result_model="e"),
-            recalculate_facet_score_fg=RecalculateFacetScoreFG(people, ia),
+            calculate_facet_scores=CalculateFacetScores(people, ia),
         )
         logger.info("Completed build_container")
         return container

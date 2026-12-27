@@ -18,7 +18,11 @@ from data_aurora.people.domain.entities import (
     SaveManagerReadingResult,
     SaveResultAnalysisResult,
 )
-from data_aurora.people.domain.facet_recalc import PendingFacetScoreRecalc, SaveFacetScoreRecalcResult
+from data_aurora.people.domain.facet_indicators import (
+    PendingFacetIndicators,
+    PendingFacetScoreCalc,
+    SaveFacetScoreCalcResult,
+)
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion, ServiceHealth
 
 
@@ -98,47 +102,34 @@ class FacetRubricScorerPort(Protocol):
     def rubric_score(self, body: dict) -> dict: ...
 
 
-class FacetIndicatorScorePeoplePort(FacetScorePeoplePort, Protocol):
-    """Modelo A com indicadores: pendentes, entrada (`evidenceDigest`, `extractionVersion`) e gravação são as rotas do
-    Modelo A (`facet-score`); os textos vêm da entrada da etapa 1 do avaliador de rubrica (`facet-rubric-score-input`,
-    que é o `facet-evidence-input` com as linhas ativas e o `origin` de cada trecho)."""
+class FacetIndicatorsPeoplePort(Protocol):
+    """Rotas internas da extração de indicadores (`contrato-resultados-v4.md`, SEP.2), por etapa. A entrada usa
+    `FacetEvidenceInput` (corpo opaco; `reason` `not_eligible` quando não há nada a extrair na etapa); a gravação,
+    `SaveFacetEvidenceResult` (`conflict` = 409 `evidence_changed`; `not_eligible` = 409 `not_eligible`). Os textos do
+    colaborador vêm da entrada da etapa 1 do avaliador de rubrica (`facet-rubric-score-input`)."""
+
+    def list_pending_facet_indicators(
+        self, cycle_id: str, *, indicator_version: str, stage: int = 1, limit: int = 50
+    ) -> PendingFacetIndicators: ...
+
+    def get_facet_indicators_input(
+        self, conversation_id: str, *, indicator_version: str, stage: int = 1
+    ) -> FacetEvidenceInput: ...
 
     def get_facet_rubric_score_input(
         self, conversation_id: str, *, rubric_score_version: str, stage: int = 1
     ) -> FacetEvidenceInput: ...
 
-
-class FacetIndicatorScorerPort(Protocol):
-    """O Modelo A com indicadores (a IA). `facet_indicator_score` levanta `ExtractionVersionMismatchError` quando a
-    `scoreVersion` mudou (409 `score_version_mismatch`)."""
-
-    def facet_indicator_score_version(self) -> str: ...
-
-    def facet_indicator_score(self, body: dict) -> dict: ...
+    def save_facet_indicators(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult: ...
 
 
-class FacetIndicatorStagePeoplePort(Protocol):
-    """Etapas 2 e 3 da nota com indicadores: as rotas do Modelo A (`facet-score`) com `stage`. A entrada traz tudo o
-    que a IA precisa (`facetIds`, `previous`, `managerExcerpts`, `managerValidation`); `reason` `not_eligible` quando
-    não há material novo. A gravação devolve `not_eligible` (409) como ação, sem erro."""
+class FacetIndicatorsExtractorPort(Protocol):
+    """Quem extrai os indicadores (a IA). `facet_indicators` levanta `ExtractionVersionMismatchError` quando a
+    `indicatorVersion` da etapa mudou (409 `indicator_version_mismatch`)."""
 
-    def list_pending_facet_score(
-        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
-    ) -> PendingFacetScore: ...
+    def facet_indicators_version(self, stage: int = 1) -> str: ...
 
-    def get_facet_score_input(
-        self, conversation_id: str, *, score_version: str, stage: int = 1
-    ) -> FacetEvidenceInput: ...
-
-    def save_facet_score(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult: ...
-
-
-class FacetIndicatorStageScorerPort(Protocol):
-    """A IA nas etapas 2 e 3: versão por etapa (`?stage=`) e a mesma chamada da etapa 1, com `stage` no corpo."""
-
-    def facet_indicator_score_version(self, stage: int = 1) -> str: ...
-
-    def facet_indicator_score(self, body: dict) -> dict: ...
+    def facet_indicators(self, body: dict) -> dict: ...
 
 
 class ManagerReadingPeoplePort(Protocol):
@@ -194,20 +185,20 @@ class ResultAnalysisVersionPort(Protocol):
     def result_analysis_prompt_versions(self) -> dict[str, str] | None: ...
 
 
-class FacetScoreRecalcPeoplePort(Protocol):
-    """Recálculo dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.5): pendentes do ciclo por `calcVersion` e gravação
-    de `modeloF`/`modeloG`/`calcVersion` em `details`. Sem texto."""
+class FacetScoreCalcPeoplePort(Protocol):
+    """Cálculo das notas A, C, D, F e G (`contrato-resultados-v4.md`, SEP.3): pendentes do ciclo por `calcVersion` e
+    gravação das linhas derivadas. Sem texto."""
 
-    def list_pending_facet_score_recalc(
+    def list_pending_facet_score_calc(
         self, cycle_id: str, *, calc_version: str, limit: int = 500
-    ) -> PendingFacetScoreRecalc: ...
+    ) -> PendingFacetScoreCalc: ...
 
-    def save_facet_score_recalc(self, cycle_id: str, body: dict) -> SaveFacetScoreRecalcResult: ...
+    def save_facet_score_calc(self, cycle_id: str, body: dict) -> SaveFacetScoreCalcResult: ...
 
 
-class FacetScoreRecalculatorPort(Protocol):
-    """A IA no recálculo de F e G (§2.4): versão do cálculo e recálculo de até 500 linhas, sem LLM."""
+class FacetScoreCalculatorPort(Protocol):
+    """A IA no cálculo das notas a partir dos graus: versão e até 500 linhas por chamada, sem LLM."""
 
-    def facet_indicator_recalc_version(self) -> str: ...
+    def facet_scores_calc_version(self) -> str: ...
 
-    def facet_indicator_recalculate(self, body: dict) -> dict: ...
+    def calculate_facet_scores(self, body: dict) -> dict: ...

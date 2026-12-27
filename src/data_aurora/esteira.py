@@ -32,19 +32,18 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from data_aurora.people.services.calculate_facet_scores import calculate_facet_scores_summary
 from data_aurora.people.services.facet_rubric_stages import (
     budget_exhausted_summary,
     count_of,
     manager_reading_summary,
     stage_summary,
 )
-from data_aurora.people.services.generate_facet_indicator_score import facet_indicator_score_summary
-from data_aurora.people.services.generate_facet_indicator_stage_score import facet_indicator_stage_score_summary
+from data_aurora.people.services.generate_facet_indicators import facet_indicators_summary
 from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
 from data_aurora.people.services.generate_hard_skill_knowledge import hard_skill_knowledge_summary
 from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
 from data_aurora.people.services.generate_result_analysis import result_analysis_summary
-from data_aurora.people.services.recalculate_facet_score_fg import recalc_fg_summary
 from data_aurora.shared.logging import get_logger, log_event
 
 logger = get_logger(__name__)
@@ -101,20 +100,12 @@ def _etapa(stage: int) -> Callable[[Any, ContextoPasso], dict]:
     return executar
 
 
-def _nota_indicadores(container: Any, ctx: ContextoPasso) -> dict:
-    # Modelo A com indicadores (nota em sombra na `facet_score`): só com `ESTEIRA_NOTA_INDICADORES=1`.
-    r = container.generate_facet_indicator_score.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
-                                                         max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
-    return facet_indicator_score_summary(r, ctx.cycle_id, ctx.max_cost_usd)
-
-
-def _nota_indicadores_etapa(stage: int) -> Callable[[Any, ContextoPasso], dict]:
-    # Etapas 2 e 3 da nota com indicadores (`CONTRATO-ETAPAS-INDICADORES.md`): só com `ESTEIRA_NOTA_INDICADORES=1`.
+def _indicadores(stage: int) -> Callable[[Any, ContextoPasso], dict]:
+    # Extração de indicadores por etapa (LLM; grava só os graus): só com `ESTEIRA_NOTA_INDICADORES=1`.
     def executar(container: Any, ctx: ContextoPasso) -> dict:
-        r = container.generate_facet_indicator_stage_score.execute(stage=stage, cycle_id=ctx.cycle_id,
-                                                                   limit=ctx.limit, max_cost_usd=ctx.max_cost_usd,
-                                                                   dry_run=ctx.dry_run)
-        return facet_indicator_stage_score_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+        r = container.generate_facet_indicators.execute(stage=stage, cycle_id=ctx.cycle_id, limit=ctx.limit,
+                                                        max_cost_usd=ctx.max_cost_usd, dry_run=ctx.dry_run)
+        return facet_indicators_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
     return executar
 
@@ -131,10 +122,10 @@ def _etapa_e(stage: int) -> Callable[[Any, ContextoPasso], dict]:
     return executar
 
 
-def _recalcular_fg(container: Any, ctx: ContextoPasso) -> dict:
-    # Modelos F e G (§2.6): recálculo sem LLM das linhas da nota com indicadores; só com `ESTEIRA_NOTA_INDICADORES=1`.
-    r = container.recalculate_facet_score_fg.execute(cycle_id=ctx.cycle_id, dry_run=ctx.dry_run)
-    return recalc_fg_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+def _calcular_notas(container: Any, ctx: ContextoPasso) -> dict:
+    # Notas A, C, D, F e G dos indicadores gravados, sem LLM: só com `ESTEIRA_NOTA_INDICADORES=1`.
+    r = container.calculate_facet_scores.execute(cycle_id=ctx.cycle_id, dry_run=ctx.dry_run)
+    return calculate_facet_scores_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
 
 def _conhecimento_hard(container: Any, ctx: ContextoPasso) -> dict:
@@ -181,42 +172,38 @@ def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
 
 
 # Ordem (README, "Esteira de geração"): evidencia → conhecimento_hard → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
-# (com `ESTEIRA_NOTA_INDICADORES=1`: nota_indicadores e etapa_1_e logo depois de etapa_1; nota_indicadores_etapa2,
-# _etapa3, recalcular_fg, etapa_2_e e etapa_3_e depois de etapa_3) →
+# (com `ESTEIRA_NOTA_INDICADORES=1`: indicadores_1 e etapa_1_e logo depois de etapa_1; indicadores_2, indicadores_3,
+# calcular_notas, etapa_2_e e etapa_3_e depois de etapa_3) →
 # referencia_hard → faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução). Passo novo = uma
 # linha aqui.
 # Pesos: o conhecimento da hard skill saiu da etapa 1 (antes ia junto das facetas, como `hard_conhecimento:*`). Com
 # cerca de 3 hard skills para 15 a 20 facetas por perfil, são ~15% das chamadas da etapa 1: etapa_1 passa de 1,0 a
 # 0,85 e conhecimento_hard fica com 0,15 (a soma da execução não muda).
 PESO_CONHECIMENTO_HARD = 0.15
-# Modelo A com indicadores: a rota da IA só existe em dev por enquanto, então o passo só entra na lista com
-# `ESTEIRA_NOTA_INDICADORES=1` (lido do ambiente ao importar; desligado, a lista é a de sempre). Peso 0,2: cerca de um
-# quinto do custo por faceta da etapa 1.
+# Extração de indicadores (LLM), separada do cálculo das notas: as rotas só existem em dev por enquanto, então os passos
+# só entram na lista com `ESTEIRA_NOTA_INDICADORES=1` (lido do ambiente ao importar; desligado, a lista é a de sempre).
+# Etapas 2 e 3 depois da leitura do gestor (insumo comum, não do avaliador de rubrica). Peso 0,2 cada: cerca de um
+# quinto do custo por faceta do avaliador (US$ 0,01 contra US$ 0,05).
 VARIAVEL_NOTA_INDICADORES = "ESTEIRA_NOTA_INDICADORES"
-PASSO_NOTA_INDICADORES = Passo("nota_indicadores", _nota_indicadores, depende_de=("evidencia",), peso=0.2)
-# Etapas 2 e 3 com indicadores, depois de `nota_indicadores` e da leitura do gestor (insumo comum, não do avaliador de
-# rubrica). Peso 0,2 cada, a mesma razão da etapa 1 (US$ 0,01 por faceta contra US$ 0,05 do avaliador, cujas etapas 2
-# e 3 têm peso 1): uma chamada por faceta com material novo, poucas facetas por conversa.
-PESO_NOTA_INDICADORES_ETAPA = 0.2
-PASSOS_NOTA_INDICADORES_ETAPAS = (
-    Passo("nota_indicadores_etapa2", _nota_indicadores_etapa(2), depende_de=("nota_indicadores", "ler_gestor"),
-          peso=PESO_NOTA_INDICADORES_ETAPA),
-    Passo("nota_indicadores_etapa3", _nota_indicadores_etapa(3), depende_de=("nota_indicadores_etapa2",),
-          peso=PESO_NOTA_INDICADORES_ETAPA),
+PESO_INDICADORES = 0.2
+PASSO_INDICADORES_1 = Passo("indicadores_1", _indicadores(1), depende_de=("evidencia",), peso=PESO_INDICADORES)
+PASSOS_INDICADORES_ETAPAS = (
+    Passo("indicadores_2", _indicadores(2), depende_de=("indicadores_1", "ler_gestor"), peso=PESO_INDICADORES),
+    Passo("indicadores_3", _indicadores(3), depende_de=("indicadores_2",), peso=PESO_INDICADORES),
 )
 
 
 # Modelo E (§1.5): o avaliador de rubrica com outro prompt, mesmo custo por chamada do B, então os mesmos pesos das
-# etapas do B (a etapa 1 do E também não avalia hard skill). Etapa 1 logo depois de `nota_indicadores`; 2 e 3 depois
-# de `nota_indicadores_etapa3`.
+# etapas do B (a etapa 1 do E também não avalia hard skill). Etapa 1 logo depois de `indicadores_1`; 2 e 3 depois de
+# `calcular_notas`.
 PASSO_ETAPA_1_E = Passo("etapa_1_e", _etapa_e(1), depende_de=("evidencia",), peso=1.0 - PESO_CONHECIMENTO_HARD)
 PASSOS_ETAPAS_E = (
     Passo("etapa_2_e", _etapa_e(2), depende_de=("ler_gestor", "etapa_1_e")),
     Passo("etapa_3_e", _etapa_e(3), depende_de=("etapa_2_e",)),
 )
-# Modelos F e G (§2.6): depois de `nota_indicadores_etapa3`, sem depender dela (recalcula o que já está gravado; o que
-# a etapa gravar depois volta como pendente). Peso 0: custo de LLM zero, sem teto próprio.
-PASSO_RECALCULAR_FG = Passo("recalcular_fg", _recalcular_fg, peso=0)
+# Cálculo das notas A, C, D, F e G (sem LLM): depois das três extrações, sem depender delas (calcula o que já está
+# gravado; o que uma extração gravar depois volta como pendente). Peso 0: custo de LLM zero, sem teto próprio.
+PASSO_CALCULAR_NOTAS = Passo("calcular_notas", _calcular_notas, peso=0)
 
 
 def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
@@ -225,9 +212,9 @@ def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
 
 
 def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
-    extra = (PASSO_NOTA_INDICADORES, PASSO_ETAPA_1_E) if com_nota_indicadores else ()
+    extra = (PASSO_INDICADORES_1, PASSO_ETAPA_1_E) if com_nota_indicadores else ()
     extra_etapas = (
-        (*PASSOS_NOTA_INDICADORES_ETAPAS, PASSO_RECALCULAR_FG, *PASSOS_ETAPAS_E) if com_nota_indicadores else ()
+        (*PASSOS_INDICADORES_ETAPAS, PASSO_CALCULAR_NOTAS, *PASSOS_ETAPAS_E) if com_nota_indicadores else ()
     )
     return (
         Passo("evidencia", _evidencia, peso=0),

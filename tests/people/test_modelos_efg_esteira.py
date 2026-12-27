@@ -1,7 +1,8 @@
-"""Modelos E, F e G em sombra na esteira (`CONTRATO-MODELOS-EFG.md` §1.5, §2.6 e §3).
+"""Modelo E em sombra e análise por modelo na esteira (`CONTRATO-MODELOS-EFG.md` §1.5 e §3).
 
-E: o caso de uso do B com `result_model="e"`; para o B nenhuma chamada muda (consulta e corpo idênticos). F e G:
-recálculo sem LLM em lotes. Análise: modelos em sombra configuráveis por `ESTEIRA_ANALISE_MODELOS`. Nenhum texto real.
+E: o caso de uso do B com `result_model="e"`; para o B nenhuma chamada muda (consulta e corpo idênticos).
+Análise: modelos em sombra configuráveis por `ESTEIRA_ANALISE_MODELOS`. F e G: `test_indicadores_separados_esteira.py`.
+Nenhum texto real.
 """
 from __future__ import annotations
 
@@ -15,21 +16,12 @@ import pytest
 from data_aurora import esteira
 from data_aurora.esteira import ContextoPasso, modelos_da_analise, passos_da_esteira, rodar_esteira
 from data_aurora.ia.adapters.ia_http import (
-    FACET_INDICATOR_RECALC_PATH,
-    FACET_INDICATOR_RECALC_VERSION_PATH,
     FACET_RUBRIC_SCORE_PATH,
     FACET_RUBRIC_SCORE_VERSION_PATH,
     IaHttpAdapter,
 )
-from data_aurora.people.adapters.people_http import (
-    FACET_RUBRIC_PENDING_PATH,
-    FACET_SCORE_RECALC_PENDING_PATH,
-    FACET_SCORE_RECALC_SAVE_PATH,
-    PeopleHttpAdapter,
-)
-from data_aurora.people.domain.facet_recalc import PendingFacetScoreRecalc, SaveFacetScoreRecalcResult
+from data_aurora.people.adapters.people_http import FACET_RUBRIC_PENDING_PATH, PeopleHttpAdapter
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
-from data_aurora.people.services.recalculate_facet_score_fg import RecalculateFacetScoreFG, recalc_fg_summary
 from data_aurora.shared.domain.errors import UpstreamError
 
 SEGREDO = "TEXTO-SINTETICO-DO-COLABORADOR"
@@ -199,19 +191,17 @@ def test_e_rejeita_modelo_desconhecido():
 
 def test_passos_novos_so_com_a_variavel_e_com_as_dependencias_do_contrato():
     desligada = [p.nome for p in passos_da_esteira(False)]
-    for nome in ("etapa_1_e", "etapa_2_e", "etapa_3_e", "recalcular_fg"):
+    for nome in ("etapa_1_e", "etapa_2_e", "etapa_3_e"):
         assert nome not in desligada
     ligada = [p.nome for p in passos_da_esteira(True)]
     passos = {p.nome: p for p in passos_da_esteira(True)}
     assert passos["etapa_1_e"].depende_de == ("evidencia",)
     assert passos["etapa_2_e"].depende_de == ("ler_gestor", "etapa_1_e")
     assert passos["etapa_3_e"].depende_de == ("etapa_2_e",)
-    assert passos["recalcular_fg"].depende_de == () and passos["recalcular_fg"].peso == 0
     # Mesmo custo por chamada do B: mesmos pesos das etapas do B.
     assert passos["etapa_1_e"].peso == passos["etapa_1"].peso
     assert passos["etapa_2_e"].peso == passos["etapa_3_e"].peso == passos["etapa_2"].peso
     assert ligada.index("etapa_1") < ligada.index("etapa_1_e") < ligada.index("ler_gestor")
-    assert ligada.index("nota_indicadores_etapa3") < ligada.index("recalcular_fg")
     assert ligada.index("etapa_3") < ligada.index("etapa_2_e") < ligada.index("etapa_3_e") < ligada.index("analise")
 
 
@@ -230,179 +220,6 @@ def test_etapa_2_e_em_falha_pula_a_3_e_nao_o_b(monkeypatch):
     assert linhas["etapa_3_e"]["situacao"] == esteira.PULADO
 
 
-# --- Modelos F e G ----------------------------------------------------------------------------------------------
-
-
-class PeopleRecalc:
-    def __init__(self, linhas: list[dict]) -> None:
-        self.linhas = {r["key"]: dict(r) for r in linhas}
-        self.versao: dict[str, str] = {}
-        self.pedidos: list[dict] = []
-        self.gravacoes: list[dict] = []
-        self.inativas: set[str] = set()
-
-    def list_pending_facet_score_recalc(self, cycle_id, *, calc_version, limit=500):
-        self.pedidos.append({"cycle_id": cycle_id, "calc_version": calc_version, "limit": limit})
-        pend = [r for k, r in self.linhas.items() if self.versao.get(k) != calc_version]
-        return PendingFacetScoreRecalc(len(pend), tuple(pend[:limit]))
-
-    def save_facet_score_recalc(self, cycle_id, body):
-        self.gravacoes.append(body)
-        ignoradas = 0
-        for r in body["rows"]:
-            if r["key"] in self.inativas:
-                ignoradas += 1
-                self.linhas.pop(r["key"], None)
-                continue
-            self.versao[r["key"]] = body["calcVersion"]
-        return SaveFacetScoreRecalcResult(updated=len(body["rows"]) - ignoradas, ignored=ignoradas)
-
-
-class IaRecalc:
-    def __init__(self, versao: str = "cv1") -> None:
-        self.versao = versao
-        self.corpos: list[dict] = []
-        self.erro: Exception | None = None
-
-    def facet_indicator_recalc_version(self) -> str:
-        return self.versao
-
-    def facet_indicator_recalculate(self, body: dict) -> dict:
-        self.corpos.append(body)
-        if self.erro:
-            raise self.erro
-        rows = []
-        for r in body["rows"]:
-            com = r["positionLevel"] is not None
-            rows.append({"key": r["key"], "modeloF": {"nota": 3.1} if com else None,
-                         "modeloG": {"nota": 3.0, "movimento": 0} if com else None})
-        return {"calcVersion": self.versao, "rows": rows}
-
-
-def _linhas(n: int, sem_nivel: int = 0) -> list[dict]:
-    return [{"key": f"k{i}", "facetId": f"f{i % 3}", "positionLevel": None if i < sem_nivel else 3,
-             "indicadores": {"k2_a": 2}} for i in range(n)]
-
-
-def test_recalculo_em_lotes_ate_esvaziar_os_pendentes():
-    people, ia = PeopleRecalc(_linhas(7, sem_nivel=2)), IaRecalc()
-    people.inativas.add("k6")
-    r = RecalculateFacetScoreFG(people, ia, batch_size=3).execute(cycle_id="ciclo")
-    assert [len(c["rows"]) for c in ia.corpos] == [3, 3, 1]
-    assert all(c["calcVersion"] == "cv1" for c in ia.corpos)
-    assert r.pending_total == 7 and r.recalculated == 6 and r.ignored == 1 and r.without_position_level == 2
-    assert r.errors == 0 and r.batches == 3
-    # Linha sem nível de cargo vai com `null`, para sair dos pendentes.
-    primeira = people.gravacoes[0]["rows"][0]
-    assert primeira == {"key": "k0", "modeloF": None, "modeloG": None}
-    resumo = recalc_fg_summary(r, "ciclo", 1.0)
-    assert resumo["llm_calls"] == 0 and resumo["estimated_cost_usd"] == 0.0
-    linha = esteira.resumo_padrao("recalcular_fg", resumo)
-    assert (linha["situacao"], linha["gerados"], linha["pulados"], linha["falhas"], linha["chamadas_llm"]) == (
-        esteira.OK, 6, 1, 0, 0)
-    # Segunda execução: nada pendente, nada chamado.
-    ia.corpos.clear()
-    r = RecalculateFacetScoreFG(people, ia, batch_size=3).execute(cycle_id="ciclo")
-    assert r.pending_total == 0 and ia.corpos == []
-    assert esteira.resumo_padrao("recalcular_fg", recalc_fg_summary(r, "ciclo", 1.0))["situacao"] == "sem_trabalho"
-
-
-def test_recalculo_em_contagem_nao_chama_a_ia_nem_grava():
-    people, ia = PeopleRecalc(_linhas(4)), IaRecalc()
-    r = RecalculateFacetScoreFG(people, ia).execute(cycle_id="ciclo", dry_run=True)
-    assert r.dry_run and r.pending_total == 4 and ia.corpos == [] and people.gravacoes == []
-    assert people.pedidos == [{"cycle_id": "ciclo", "calc_version": "cv1", "limit": 500}]
-
-
-def test_recalculo_com_rota_ausente_e_sem_trabalho():
-    people, ia = PeopleRecalc(_linhas(2)), IaRecalc()
-    ia.facet_indicator_recalc_version = lambda: (_ for _ in ()).throw(UpstreamError("ia", "x", 404))
-    r = RecalculateFacetScoreFG(people, ia).execute(cycle_id="ciclo")
-    assert r.route_unavailable and r.pending_total == 0 and people.pedidos == []
-    ia = IaRecalc()
-    ia.erro = UpstreamError("ia", "x", 501)
-    r = RecalculateFacetScoreFG(people, ia).execute(cycle_id="ciclo")
-    assert r.route_unavailable and people.gravacoes == []
-    linha = esteira.resumo_padrao("recalcular_fg", recalc_fg_summary(r, "ciclo", 1.0))
-    assert linha["situacao"] == esteira.SEM_TRABALHO
-
-
-def test_recalculo_que_falha_sem_gravar_nada_derruba_o_passo():
-    people, ia = PeopleRecalc(_linhas(2)), IaRecalc()
-    ia.erro = UpstreamError("ia", "x", 500)
-    with pytest.raises(UpstreamError):
-        RecalculateFacetScoreFG(people, ia).execute(cycle_id="ciclo")
-    ia.erro = UpstreamError("ia", "x", 401)
-    with pytest.raises(UpstreamError):
-        RecalculateFacetScoreFG(people, ia).execute(cycle_id="ciclo")
-
-
-def test_recalculo_sem_ciclo_nao_chama_nada():
-    people, ia = PeopleRecalc(_linhas(2)), IaRecalc()
-    r = RecalculateFacetScoreFG(people, ia).execute(cycle_id=None)
-    assert r.pending_total == 0 and people.pedidos == [] and ia.corpos == []
-
-
-def test_adaptadores_do_recalculo_no_formato_do_contrato():
-    class Sessao:
-        def __init__(self, *respostas):
-            self.respostas, self.calls = list(respostas), []
-
-        def _r(self, method, url, **kw):
-            self.calls.append((method, url, kw))
-            return self.respostas.pop(0)
-
-        def get(self, url, **kw):
-            return self._r("GET", url, **kw)
-
-        def post(self, url, **kw):
-            return self._r("POST", url, **kw)
-
-        def put(self, url, **kw):
-            return self._r("PUT", url, **kw)
-
-    s = Sessao(Resp(200, {"calcVersion": "cv"}), Resp(200, {"calcVersion": "cv", "rows": []}))
-    ia = IaHttpAdapter(IA_URL, lambda: "k", 5, session=s)
-    assert ia.facet_indicator_recalc_version() == "cv"
-    ia.facet_indicator_recalculate({"calcVersion": "cv", "rows": []})
-    assert s.calls[0][1] == IA_URL + FACET_INDICATOR_RECALC_VERSION_PATH
-    assert s.calls[1][0] == "POST" and s.calls[1][1] == IA_URL + FACET_INDICATOR_RECALC_PATH
-    assert s.calls[1][2]["json"] == {"calcVersion": "cv", "rows": []}
-
-    s = Sessao(
-        Resp(200, {"total": 3, "rows": [
-            {"key": "k1", "facetId": "f1", "positionLevel": 3, "indicadores": {"k2_a": 2}, "extra": "x"},
-            {"key": "k2", "facetId": "f2", "positionLevel": None, "indicadores": {}},
-            {"facetId": "sem-chave"}]}),
-        Resp(200, {"updated": 1, "ignored": 1}),
-        Resp(200, {}),
-    )
-    people = PeopleHttpAdapter(PEOPLE_URL, lambda: "k", 5, session=s)
-    pend = people.list_pending_facet_score_recalc("ciclo/1", calc_version="cv", limit=500)
-    assert s.calls[0][1] == PEOPLE_URL + FACET_SCORE_RECALC_PENDING_PATH.format(id="ciclo%2F1")
-    assert s.calls[0][2]["params"] == {"calcVersion": "cv", "limit": 500}
-    assert pend.total == 3 and pend.rows == (
-        {"key": "k1", "facetId": "f1", "positionLevel": 3, "indicadores": {"k2_a": 2}},
-        {"key": "k2", "facetId": "f2", "positionLevel": None, "indicadores": {}})
-    corpo = {"calcVersion": "cv", "rows": [{"key": "k1", "modeloF": None, "modeloG": None},
-                                           {"key": "k2", "modeloF": None, "modeloG": None}]}
-    assert people.save_facet_score_recalc("ciclo", corpo) == SaveFacetScoreRecalcResult(1, 1)
-    assert s.calls[1][0] == "PUT" and s.calls[1][1] == PEOPLE_URL + FACET_SCORE_RECALC_SAVE_PATH.format(id="ciclo")
-    assert s.calls[1][2]["json"] == corpo
-    # Resposta sem contagem: conta as linhas enviadas.
-    assert people.save_facet_score_recalc("ciclo", corpo) == SaveFacetScoreRecalcResult(2, 0)
-
-
-def test_passo_recalcular_fg_na_esteira_sem_custo(monkeypatch):
-    monkeypatch.setattr(esteira, "PASSOS", passos_da_esteira(True))
-    people, ia = PeopleRecalc(_linhas(2)), IaRecalc()
-    container = SimpleNamespace(recalculate_facet_score_fg=RecalculateFacetScoreFG(people, ia))
-    base = ContextoPasso(cycle_id="ciclo", limit=5, max_cost_usd=0.01, dry_run=False)
-    execucao = rodar_esteira(container, base, ["recalcular_fg"])
-    linha = execucao["passos"][0]
-    assert linha["situacao"] == esteira.OK and linha["gerados"] == 2 and linha["custo_estimado_usd"] == 0
-
-
 # --- análise por modelo -------------------------------------------------------------------------------------------
 
 
@@ -416,7 +233,7 @@ def test_modelos_da_analise_por_ambiente(caplog):
     assert "invalidos=2" in caplog.text
 
 
-def test_container_monta_e_fg_e_a_analise_pelo_ambiente(monkeypatch):
+def test_container_monta_o_e_e_a_analise_pelo_ambiente(monkeypatch):
     from data_aurora.container import build_container
     from data_aurora.shared.settings import load_settings
 
@@ -426,7 +243,6 @@ def test_container_monta_e_fg_e_a_analise_pelo_ambiente(monkeypatch):
     container = build_container()
     assert container.generate_facet_rubric_score_e._result_model == "e"
     assert container.generate_facet_rubric_score._result_model == "b"
-    assert container.recalculate_facet_score_fg is not None
     assert container.generate_result_analysis._shadow_models == ("a", "e", "f", "g")
     monkeypatch.delenv("ESTEIRA_ANALISE_MODELOS")
     monkeypatch.setenv("ESTEIRA_NOTA_INDICADORES", "1")

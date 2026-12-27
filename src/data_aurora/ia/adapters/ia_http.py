@@ -44,12 +44,12 @@ HARD_SKILL_REFERENCE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-reference/ve
 HARD_SKILL_REFERENCE_PATH = "/api/v1/ia/internal/hard-skill-reference"
 HARD_SKILL_BAND_VERSION_PATH = "/api/v1/ia/internal/hard-skill-band/version"
 HARD_SKILL_BAND_PATH = "/api/v1/ia/internal/hard-skill-band"
-# Modelo A com indicadores (ia-aurora `docs/contracts/facet-indicator-score-internal.md`); por ora só em dev.
-FACET_INDICATOR_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/version"
-FACET_INDICATOR_SCORE_PATH = "/api/v1/ia/internal/facet-indicator-score"
-# Recálculo sem LLM dos Modelos F e G (`CONTRATO-MODELOS-EFG.md` §2.4): só HTTP (nenhuma chamada ao LLM).
-FACET_INDICATOR_RECALC_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/recalculate/version"
-FACET_INDICATOR_RECALC_PATH = "/api/v1/ia/internal/facet-indicator-score/recalculate"
+# Extração de indicadores (com LLM) e cálculo das notas A, C, D, F e G (sem LLM, só HTTP), separados (ia-aurora
+# `docs/contracts/facet-indicators-internal.md`); por ora só em dev.
+FACET_INDICATORS_VERSION_PATH = "/api/v1/ia/internal/facet-indicators/version"
+FACET_INDICATORS_PATH = "/api/v1/ia/internal/facet-indicators"
+FACET_SCORES_CALC_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/calculate/version"
+FACET_SCORES_CALC_PATH = "/api/v1/ia/internal/facet-indicator-score/calculate"
 # Conhecimento observado da hard skill, passo próprio (`conhecimento_hard`), fora da nota de rubrica.
 HARD_SKILL_KNOWLEDGE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-knowledge/version"
 HARD_SKILL_KNOWLEDGE_PATH = "/api/v1/ia/internal/hard-skill-knowledge"
@@ -90,11 +90,11 @@ class IaHttpAdapter:
         result_analysis_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_reference_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_band_invoker: Callable[[dict], tuple[int, dict]] | None = None,
-        facet_indicator_score_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        facet_indicators_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_knowledge_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
         self._hard_skill_knowledge_invoker = hard_skill_knowledge_invoker
-        self._facet_indicator_score_invoker = facet_indicator_score_invoker
+        self._facet_indicators_invoker = facet_indicators_invoker
         self._hard_skill_reference_invoker = hard_skill_reference_invoker
         self._hard_skill_band_invoker = hard_skill_band_invoker
         # Quando informado, a nota de rubrica vai pela Lambda de worker (300 s) em vez da rota HTTP (24 s).
@@ -340,27 +340,26 @@ class IaHttpAdapter:
         """Tempo 2: faixa de uma pessoa × hard skill (`HardSkillBandInput` → `HardSkillBand`)."""
         return self._post_ou_invocar(HARD_SKILL_BAND_PATH, self._hard_skill_band_invoker, body)
 
-    # ---------------------------------------------------------------- Modelo A com indicadores
+    # ---------------------------------------------------------------- extração de indicadores
 
-    def facet_indicator_score_version(self, stage: int = 1) -> str:
-        """`scoreVersion` do Modelo A com indicadores (`GET .../facet-indicator-score/version`). Etapas 2 e 3: a versão
-        da etapa, pedida com `?stage=`; a etapa 1 chama sem o parâmetro, como antes."""
-        path = FACET_INDICATOR_SCORE_VERSION_PATH
-        resp = self._call("GET", path, params={"stage": int(stage)}) if stage != 1 else self._call("GET", path)
+    def facet_indicators_version(self, stage: int = 1) -> str:
+        """`indicatorVersion` da etapa (`GET .../facet-indicators/version?stage=`)."""
+        path = FACET_INDICATORS_VERSION_PATH
+        resp = self._call("GET", path, params={"stage": int(stage)})
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
-        version = str(_json(resp, path).get("scoreVersion") or "")
+        version = str(_json(resp, path).get("indicatorVersion") or "")
         if not version:
-            raise UpstreamError(SERVICE, f"{path} sem scoreVersion", resp.status_code)
+            raise UpstreamError(SERVICE, f"{path} sem indicatorVersion", resp.status_code)
         return version
 
-    def facet_indicator_score(self, body: dict) -> dict:
-        """Nota de um lote de facetas (`facetIds`) de uma conversa. Pela Lambda de worker (evento
-        `ia.facet.indicator_score`) quando configurada, senão pela rota HTTP. 409 `score_version_mismatch` vale para a
+    def facet_indicators(self, body: dict) -> dict:
+        """Graus dos indicadores de um lote de facetas (`facetIds`) de uma conversa. Pela Lambda de worker (evento
+        `ia.facet.indicators`) quando configurada, senão pela rota HTTP. 409 `indicator_version_mismatch` vale para a
         execução inteira; 502 `extraction_failed` (todas as facetas do lote falharam) sobe como `UpstreamError`."""
-        path = FACET_INDICATOR_SCORE_PATH
-        if self._facet_indicator_score_invoker is not None:
-            status, saida = self._facet_indicator_score_invoker(body)
+        path = FACET_INDICATORS_PATH
+        if self._facet_indicators_invoker is not None:
+            status, saida = self._facet_indicators_invoker(body)
             code = str(saida.get("code") or "")
         else:
             resp = self._call("POST", path, json=body)
@@ -370,8 +369,8 @@ class IaHttpAdapter:
             code, saida = _error_code(resp), {}
         if status == 200:
             return saida
-        if status == 409 and code == "score_version_mismatch":
-            raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
+        if status == 409 and code == "indicator_version_mismatch":
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("indicatorVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
 
     # ---------------------------------------------------------------- conhecimento observado da hard skill
@@ -408,12 +407,12 @@ class IaHttpAdapter:
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("knowledgeVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
 
-    # ---------------------------------------------------------------- recálculo dos Modelos F e G (sem LLM)
+    # ---------------------------------------------------------------- cálculo das notas A, C, D, F e G (sem LLM)
 
-    def facet_indicator_recalc_version(self) -> str:
-        """`calcVersion` do cálculo dos Modelos F e G (`GET .../facet-indicator-score/recalculate/version`). 404/405/501
-        sobem com o status (o caso de uso decide)."""
-        path = FACET_INDICATOR_RECALC_VERSION_PATH
+    def facet_scores_calc_version(self) -> str:
+        """`calcVersion` do cálculo (`GET .../facet-indicator-score/calculate/version`). 404/405/501 sobem com o status
+        (o caso de uso decide)."""
+        path = FACET_SCORES_CALC_VERSION_PATH
         resp = self._call("GET", path)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
@@ -422,10 +421,10 @@ class IaHttpAdapter:
             raise UpstreamError(SERVICE, f"{path} sem calcVersion", resp.status_code)
         return version
 
-    def facet_indicator_recalculate(self, body: dict) -> dict:
-        """Recalcula F e G de até 500 linhas (`{calcVersion?, rows: [{key, facetId, positionLevel, indicadores}]}` →
-        `{calcVersion, rows: [{key, modeloF, modeloG}]}`). Não chama LLM nem carrega texto."""
-        path = FACET_INDICATOR_RECALC_PATH
+    def calculate_facet_scores(self, body: dict) -> dict:
+        """Notas de até 500 linhas (`{calcVersion, rows: [{key, facetId, positionLevel, indicadores}]}`). Não chama LLM
+        nem carrega texto."""
+        path = FACET_SCORES_CALC_PATH
         resp = self._call("POST", path, json=body)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)

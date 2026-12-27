@@ -70,26 +70,17 @@ RESULT_MODELS_RUBRIC = (RESULT_MODEL_B, RESULT_MODEL_E)
 _ROUTE_UNAVAILABLE_STATUSES = (404, 405, 501)
 
 
-def _facets_of(body: dict) -> list[str]:
-    """Facetas de `items` (kind `facet`) e hard skills (kind `hard`, como `hard_conhecimento:<competencyId>`),
-    na ordem e sem repetição. A IA avalia as duas: a faceta pela rubrica, a hard skill como conhecimento observado."""
+def _rubric_facets_of(body: dict) -> list[str]:
+    """Só as facetas (`kind: facet`) de `items`, na ordem e sem repetição: a hard skill (`kind: hard`) tem passo próprio
+    (`conhecimento_hard`, `generate_hard_skill_knowledge`) e nunca sai daqui como `hard_conhecimento:*`."""
     seen: dict[str, None] = {}
     for item in body.get("items") or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("kind") != "facet":
             continue
-        if item.get("kind") == "facet":
-            facet_id = str(item.get("facetId") or "")
-            if facet_id and not facet_id.startswith(HARD_SKILL_PREFIX):
-                seen.setdefault(facet_id, None)
-        elif item.get("kind") == "hard" and item.get("competencyId"):
-            seen.setdefault(f"{HARD_SKILL_PREFIX}{item['competencyId']}", None)
+        facet_id = str(item.get("facetId") or "")
+        if facet_id and not facet_id.startswith(HARD_SKILL_PREFIX):
+            seen.setdefault(facet_id, None)
     return list(seen)
-
-
-def _rubric_facets_of(body: dict) -> list[str]:
-    """Só as facetas (`kind: facet`) da entrada: a hard skill (`kind: hard`) tem passo próprio (`conhecimento_hard`,
-    `generate_hard_skill_knowledge`) e nunca sai daqui como `hard_conhecimento:*`."""
-    return [f for f in _facets_of(body) if not f.startswith(HARD_SKILL_PREFIX)]
 
 
 def _llm_calls(row: dict) -> int:

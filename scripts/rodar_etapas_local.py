@@ -45,21 +45,22 @@ próprio desde que saiu da etapa 1 (que agora só avalia facetas). Lotes de até
 hard skill no perfil não chama a IA. US$ 0,05 por chamada, estimativa. `faixa_hard` depende dele e de
 `referencia_hard`. Só contar os pendentes dele: `--passos conhecimento_hard` (sem `--executar`).
 
-`ESTEIRA_NOTA_INDICADORES=1` acrescenta o passo `nota_indicadores` (Modelo A com indicadores, nota em sombra; rota da
-IA só em dev), logo depois de `etapa_1`: `--passos nota_indicadores` roda só ele (US$ 0,01 por faceta, nunca medido).
-A mesma variável acrescenta, depois de `etapa_3`, `nota_indicadores_etapa2` (+ conversa do gestor; depende de
-`nota_indicadores` e `ler_gestor`) e `nota_indicadores_etapa3` (+ validação do gestor; depende da etapa 2): uma chamada
-por faceta com material novo, US$ 0,01 por faceta, nunca medido. Só contar os pendentes das duas etapas:
+`ESTEIRA_NOTA_INDICADORES=1` acrescenta a extração de indicadores (LLM; grava só os graus, nenhuma nota; rotas só em
+dev): `indicadores_1`, logo depois de `etapa_1`; e, depois de `etapa_3`, `indicadores_2` (+ conversa do gestor; depende
+de `indicadores_1` e `ler_gestor`) e `indicadores_3` (+ validação do gestor; depende de `indicadores_2`). US$ 0,01 por
+faceta, nunca medido. Se uma faceta da conversa falhar, nada dela é gravado e ela volta como pendente. Depois das três
+vem `calcular_notas`: as notas A, C, D, F e G saem dos graus gravados, sem LLM (custo zero), no ciclo inteiro, em
+voltas de até 500 linhas (`--limite` não vale para ele). Só contar os pendentes dos quatro:
     ESTEIRA_NOTA_INDICADORES=1 ... python scripts/rodar_etapas_local.py --cycle-id <uuid> \
-        --passos nota_indicadores_etapa2,nota_indicadores_etapa3
+        --passos indicadores_1,indicadores_2,indicadores_3,calcular_notas
+Recalcular as notas sem extrair nada (mudou calibração, constante ou parâmetro): `--passos calcular_notas --executar`.
 
-Com a mesma variável entram os modelos em sombra de `CONTRATO-MODELOS-EFG.md`: `etapa_1_e` (logo depois de
-`nota_indicadores`), `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`), o
-avaliador de rubrica com `resultModel=e` (US$ 0,05 por chamada, como o B); e `recalcular_fg` (depois de
-`nota_indicadores_etapa3`), o recálculo sem LLM dos Modelos F e G em lotes de até 500 linhas (custo zero). Rota ainda
-não publicada na IA ou no People = passo sem trabalho. Só contar os pendentes deles:
+Com a mesma variável entra o Modelo E em sombra (`CONTRATO-MODELOS-EFG.md`): `etapa_1_e` (logo depois de
+`indicadores_1`), `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`), o
+avaliador de rubrica com `resultModel=e` (US$ 0,05 por chamada, como o B). Rota ainda não publicada na IA ou no People =
+passo sem trabalho. Só contar os pendentes dele:
     ESTEIRA_NOTA_INDICADORES=1 ... python scripts/rodar_etapas_local.py --cycle-id <uuid> \
-        --passos etapa_1_e,etapa_2_e,etapa_3_e,recalcular_fg
+        --passos etapa_1_e,etapa_2_e,etapa_3_e
 `ESTEIRA_ANALISE_MODELOS` (ex.: `a,c,d,e,f,g`) escolhe os modelos cujas análises o passo `analise` enfileira.
 """
 from __future__ import annotations
