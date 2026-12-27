@@ -114,6 +114,30 @@ class FacetIndicatorScorerPort(Protocol):
     def facet_indicator_score(self, body: dict) -> dict: ...
 
 
+class FacetIndicatorStagePeoplePort(Protocol):
+    """Etapas 2 e 3 da nota com indicadores: as rotas do Modelo A (`facet-score`) com `stage`. A entrada traz tudo o
+    que a IA precisa (`facetIds`, `previous`, `managerExcerpts`, `managerValidation`); `reason` `not_eligible` quando
+    não há material novo. A gravação devolve `not_eligible` (409) como ação, sem erro."""
+
+    def list_pending_facet_score(
+        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
+    ) -> PendingFacetScore: ...
+
+    def get_facet_score_input(
+        self, conversation_id: str, *, score_version: str, stage: int = 1
+    ) -> FacetEvidenceInput: ...
+
+    def save_facet_score(self, conversation_id: str, body: dict) -> SaveFacetEvidenceResult: ...
+
+
+class FacetIndicatorStageScorerPort(Protocol):
+    """A IA nas etapas 2 e 3: versão por etapa (`?stage=`) e a mesma chamada da etapa 1, com `stage` no corpo."""
+
+    def facet_indicator_score_version(self, stage: int = 1) -> str: ...
+
+    def facet_indicator_score(self, body: dict) -> dict: ...
+
+
 class ManagerReadingPeoplePort(Protocol):
     """Rotas internas da leitura da conversa do gestor (`facet-rubric-score-stages.md` §2.1 e §2.3). A entrada usa
     `FacetEvidenceInput` (corpo opaco; `reason` `not_found` ou `not_eligible`)."""

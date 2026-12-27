@@ -94,6 +94,18 @@ people_close_expired_collections (00:05)
   /internal/conversations/:id/hard-skill-knowledge` (`inputDigest` da entrada, `knowledgeVersion`, `model`, `rows`).
   Conversa sem hard skill no perfil não chama a IA. US$ 0,05 por chamada (estimativa do avaliador). Peso 0,15, tirado
   da etapa 1 (que passou de 1 para 0,85): ~3 hard skills para 15 a 20 facetas por perfil.
+- **Nota com indicadores em três etapas (só com `ESTEIRA_NOTA_INDICADORES=1`):** `nota_indicadores` (etapa 1, logo
+  depois de `etapa_1`) e, depois de `etapa_3`, `nota_indicadores_etapa2` (+ conversa do gestor; depende de
+  `nota_indicadores` e `ler_gestor`) e `nota_indicadores_etapa3` (+ validação do gestor; depende da etapa 2). Nunca
+  leem nota do avaliador de rubrica. Fluxo por etapa N: `GET /api/v1/ia/internal/facet-indicator-score/version?stage=N`
+  → `GET /internal/facet-score/pending?scoreVersion=&cycleId=&limit=&stage=N` → por conversa,
+  `GET /internal/conversations/:id/facet-score-input?scoreVersion=&stage=N` (409 `not_eligible` = nada a fazer,
+  ignorada) → IA em lotes de até 8 `facetIds` com o corpo da entrada mais `scoreVersion` e `stage`
+  (`ia.facet.indicator_score` pela Lambda de `IA_RUBRIC_SCORE_LAMBDA`, ou `POST .../facet-indicator-score`) →
+  `PUT /internal/conversations/:id/facet-score` com `stage` e só as linhas que não são `sem_insumo` (vazio também
+  vai, para o People registrar a execução da etapa). O resumo conta `sem_insumo_rows` e `team_lock_rows`
+  (`travaEquipe`). US$ 0,01 por faceta levada ao LLM (nunca medido); peso 0,2 cada (a razão da etapa 1 contra o
+  avaliador, cujas etapas 2 e 3 têm peso 1). Caso de uso: `people/services/generate_facet_indicator_stage_score.py`.
 - **Regras:** todas as tarefas com `all_done` (passo sem trabalho ou em falha não impede os seguintes); passo cuja
   dependência falhou ou foi pulada é pulado (`skipped`); teto de custo da execução inteira repartido pelo `peso` entre
   o passo e os seguintes (o que um passo não gasta passa adiante; peso 0 = sem teto próprio, caso da evidência);
@@ -160,7 +172,7 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `HTTP_TIMEOUT_SECONDS` | `30` | timeout das chamadas HTTP |
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
 | `IA_RUBRIC_SCORE_LAMBDA` | `service-lb-ia-pa2-worker-dev` | Lambda de worker da IA: quando definida, as chamadas longas vão por invocação direta (300 s) em vez da rota HTTP (24 s), cada uma com o seu evento (`ia.facet.rubric_score`, `ia.manager.reading`, `ia.result.analysis`, `ia.hard_skill.reference`, `ia.hard_skill.band`, `ia.facet.indicator_score`, `ia.hard_skill.knowledge`) |
-| `ESTEIRA_NOTA_INDICADORES` | `1` | liga o passo `nota_indicadores` da esteira (Modelo A com indicadores, nota em sombra na `facet_score`, ia-aurora `docs/contracts/facet-indicator-score-internal.md`), logo depois de `etapa_1` e dependente de `evidencia`. Desligado (padrão), o passo não entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): a rota da IA só existe em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, vai pela Lambda de worker com o evento `ia.facet.indicator_score`. Custo estimado: US$ 0,01 por faceta, nunca medido |
+| `ESTEIRA_NOTA_INDICADORES` | `1` | liga o passo `nota_indicadores` da esteira (Modelo A com indicadores, nota em sombra na `facet_score`, ia-aurora `docs/contracts/facet-indicator-score-internal.md`), logo depois de `etapa_1` e dependente de `evidencia`. Desligado (padrão), o passo não entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): a rota da IA só existe em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, vai pela Lambda de worker com o evento `ia.facet.indicator_score`. Custo estimado: US$ 0,01 por faceta, nunca medido. Liga também `nota_indicadores_etapa2` e `nota_indicadores_etapa3` (depois de `etapa_3`; ver "Esteira de geração") |
 
 ## Deploy
 

@@ -47,6 +47,11 @@ hard skill no perfil não chama a IA. US$ 0,05 por chamada, estimativa. `faixa_h
 
 `ESTEIRA_NOTA_INDICADORES=1` acrescenta o passo `nota_indicadores` (Modelo A com indicadores, nota em sombra; rota da
 IA só em dev), logo depois de `etapa_1`: `--passos nota_indicadores` roda só ele (US$ 0,01 por faceta, nunca medido).
+A mesma variável acrescenta, depois de `etapa_3`, `nota_indicadores_etapa2` (+ conversa do gestor; depende de
+`nota_indicadores` e `ler_gestor`) e `nota_indicadores_etapa3` (+ validação do gestor; depende da etapa 2): uma chamada
+por faceta com material novo, US$ 0,01 por faceta, nunca medido. Só contar os pendentes das duas etapas:
+    ESTEIRA_NOTA_INDICADORES=1 ... python scripts/rodar_etapas_local.py --cycle-id <uuid> \
+        --passos nota_indicadores_etapa2,nota_indicadores_etapa3
 """
 from __future__ import annotations
 

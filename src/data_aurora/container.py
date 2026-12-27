@@ -19,6 +19,7 @@ from data_aurora.people.services.close_expired_collections import CloseExpiredCo
 from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_indicator_score import GenerateFacetIndicatorScore
+from data_aurora.people.services.generate_facet_indicator_stage_score import GenerateFacetIndicatorStageScore
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_hard_skill_band import GenerateHardSkillBand
@@ -60,6 +61,8 @@ class Container:
     generate_hard_skill_band: GenerateHardSkillBand | None = None
     # Modelo A com indicadores (nota em sombra; passo `nota_indicadores`, opcional por `ESTEIRA_NOTA_INDICADORES`).
     generate_facet_indicator_score: GenerateFacetIndicatorScore | None = None
+    # Etapas 2 e 3 da nota com indicadores (mesma IA e mesmo evento da Lambda da etapa 1).
+    generate_facet_indicator_stage_score: GenerateFacetIndicatorStageScore | None = None
     # Conhecimento observado da hard skill (passo `conhecimento_hard`, fora da nota de rubrica).
     generate_hard_skill_knowledge: GenerateHardSkillKnowledge | None = None
 
@@ -154,6 +157,7 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_hard_skill_reference=GenerateHardSkillReference(people, ia),
             generate_hard_skill_band=GenerateHardSkillBand(people, ia),
             generate_facet_indicator_score=GenerateFacetIndicatorScore(people, ia),
+            generate_facet_indicator_stage_score=GenerateFacetIndicatorStageScore(people, ia),
             generate_hard_skill_knowledge=GenerateHardSkillKnowledge(people, ia),
         )
         logger.info("Completed build_container")

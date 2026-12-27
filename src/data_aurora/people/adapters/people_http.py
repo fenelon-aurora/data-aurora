@@ -281,11 +281,14 @@ class PeopleHttpAdapter:
         return SaveFacetEvidenceResult(action, rows=int(result.get("rows") or 0))
 
     def list_pending_facet_score(
-        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50
+        self, *, score_version: str, cycle_id: str | None = None, limit: int = 50, stage: int = 1
     ) -> PendingFacetScore:
         params: dict[str, str | int] = {"scoreVersion": score_version, "limit": int(limit)}
         if cycle_id:
             params["cycleId"] = cycle_id
+        # Etapas 2 e 3 da nota com indicadores; a etapa 1 chama sem o parâmetro, como antes.
+        if stage != 1:
+            params["stage"] = int(stage)
         path = FACET_SCORE_PENDING_PATH
         resp = self._request("GET", path, params=params)
         if resp.status_code != 200:
@@ -307,9 +310,12 @@ class PeopleHttpAdapter:
             conversations=conversations,
         )
 
-    def get_facet_score_input(self, conversation_id: str, *, score_version: str) -> FacetEvidenceInput:
+    def get_facet_score_input(self, conversation_id: str, *, score_version: str, stage: int = 1) -> FacetEvidenceInput:
         path = _conversation_path(FACET_SCORE_INPUT_PATH, conversation_id)
-        resp = self._request("GET", path, params={"scoreVersion": score_version})
+        params: dict[str, str | int] = {"scoreVersion": score_version}
+        if stage != 1:
+            params["stage"] = int(stage)
+        resp = self._request("GET", path, params=params)
         if resp.status_code == 200:
             return FacetEvidenceInput(conversation_id, body=_json(resp, path))
         code = _error_code(resp)
@@ -324,6 +330,9 @@ class PeopleHttpAdapter:
         resp = self._request("PUT", path, json=body)
         if resp.status_code == 409:
             code = _error_code(resp)
+            # Etapas 2 e 3: 409 `not_eligible` na gravação = sem material novo (nada a fazer), como no avaliador.
+            if code == "not_eligible" and body.get("stage") in (2, 3):
+                return SaveFacetEvidenceResult("not_eligible")
             if code != "evidence_changed":
                 raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
             current = _json(resp, path).get("currentDigest")

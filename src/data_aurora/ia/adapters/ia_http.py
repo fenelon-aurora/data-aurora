@@ -335,10 +335,11 @@ class IaHttpAdapter:
 
     # ---------------------------------------------------------------- Modelo A com indicadores
 
-    def facet_indicator_score_version(self) -> str:
-        """`scoreVersion` do Modelo A com indicadores (`GET .../facet-indicator-score/version`)."""
+    def facet_indicator_score_version(self, stage: int = 1) -> str:
+        """`scoreVersion` do Modelo A com indicadores (`GET .../facet-indicator-score/version`). Etapas 2 e 3: a versão
+        da etapa, pedida com `?stage=`; a etapa 1 chama sem o parâmetro, como antes."""
         path = FACET_INDICATOR_SCORE_VERSION_PATH
-        resp = self._call("GET", path)
+        resp = self._call("GET", path, params={"stage": int(stage)}) if stage != 1 else self._call("GET", path)
         if resp.status_code != 200:
             raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
         version = str(_json(resp, path).get("scoreVersion") or "")
