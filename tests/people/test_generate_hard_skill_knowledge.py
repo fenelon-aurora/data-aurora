@@ -54,7 +54,7 @@ class FakePeople:
         items += [{"kind": "hard", "competencyId": h, "name": "x"} for h in self.hards[conversation_id]]
         return FacetEvidenceInput(conversation_id, body={
             "conversationId": conversation_id, "cycleId": CICLO, "extractionVersion": extraction_version,
-            "inputDigest": f"d-{conversation_id}", "items": items,
+            "inputDigest": f"ev-{conversation_id}", "rubricInputDigest": f"d-{conversation_id}", "items": items,
             "responses": [{"evidenceId": "e1", "text": SEGREDO}], "questions": [], "coverage": [],
         })
 
@@ -112,7 +112,7 @@ def test_pendentes_do_ciclo_lotes_de_8_e_um_put_por_conversa():
     assert [len(b["competencyIds"]) for b in ia.corpos] == [8, 2]
     corpo = ia.corpos[0]
     # A entrada do People vai sem mudança, mais `knowledgeVersion` e `competencyIds`.
-    assert corpo["knowledgeVersion"] == VERSAO and corpo["inputDigest"] == "d-c1"
+    assert corpo["knowledgeVersion"] == VERSAO and corpo["inputDigest"] == "ev-c1"
     assert corpo["items"][0]["kind"] == "facet"
     assert len(people.puts) == 1
     put = people.puts[0]

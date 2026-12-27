@@ -207,9 +207,11 @@ class GenerateHardSkillKnowledge:
                 log_event(logger, "generate_hard_skill_knowledge.conversa", conversa_id=conversation_id,
                           acao="ignorada", motivo="sem_hard_skill")
                 return "skipped", 0, None
-            digest = str(entrada.body.get("inputDigest") or conversation.input_digest or "")
+            # O People confere o digest da entrada da conversa (o mesmo da etapa 1 da nota, `rubricInputDigest`), não o
+            # `inputDigest` da evidência que vem no mesmo corpo. Na falta dele, vale o que veio na lista de pendentes.
+            digest = str(entrada.body.get("rubricInputDigest") or conversation.input_digest or "")
             if not digest:
-                raise UpstreamError("people", "entrada sem inputDigest")
+                raise UpstreamError("people", "entrada sem rubricInputDigest")
 
             rows: list[dict] = []
             meta: dict = {}
