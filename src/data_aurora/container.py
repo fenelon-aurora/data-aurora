@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from data_aurora.esteira import nota_indicadores_ligada
 from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import (
     EVENT_FACET_INDICATOR_SCORE,
@@ -149,7 +150,10 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_facet_score=GenerateFacetScore(people, ia),
             generate_facet_rubric_score=GenerateFacetRubricScore(people, ia),
             generate_manager_reading=GenerateManagerReading(people, ia),
-            generate_result_analysis=GenerateResultAnalysis(people, ia),
+            # Onde a nota com indicadores está ligada (Modelos A, C e D), as análises desses modelos entram na fila
+            # junto com as do oficial: nada depende de alguém abrir a tela do modelo.
+            generate_result_analysis=GenerateResultAnalysis(
+                people, ia, shadow_models=("a", "c", "d") if nota_indicadores_ligada() else ()),
             cycles_to_generate=CyclesToGenerate(people),
             consumo_ia=ia,
             generate_minha_evolucao=GenerateResultAnalysis(

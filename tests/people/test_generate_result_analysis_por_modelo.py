@@ -155,3 +155,49 @@ def test_adaptador_people_le_e_repassa_o_modelo():
     corpo = {"status": "ready", "resultModel": "c"}
     p.save_result_analysis("c1", corpo)
     assert s.calls[4][1] == base + RESULT_ANALYSIS_SAVE_PATH.format(id="c1") and s.calls[4][2]["json"] == corpo
+
+
+class PeopleQueConta(FakePeople):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.enfileirados: list[dict] = []
+
+    def enqueue_result_analyses(self, cycle_id, **kw):
+        self.enfileirados.append({"cycle_id": cycle_id, **kw})
+        return EnqueueResultAnalysesResult("done")
+
+
+def test_modelos_em_sombra_entram_na_fila_junto_com_o_oficial_sem_depender_de_tela():
+    people = PeopleQueConta()
+    GenerateResultAnalysis(people, FakeIa(), shadow_models=("a", "c", "d", "b", "x")).execute(cycle_id="c1")
+    assert [e.get("result_model", "b") for e in people.enfileirados] == ["b", "a", "c", "d"]
+    oficial, *sombra = people.enfileirados
+    # Mesmos parâmetros do oficial (visões do ciclo incluídas), só o modelo muda.
+    assert all({k: v for k, v in e.items() if k != "result_model"} == oficial for e in sombra)
+    assert "result_model" not in oficial
+
+
+def test_sem_modelos_em_sombra_so_o_oficial_e_em_dry_run_nada_e_enfileirado():
+    people = PeopleQueConta()
+    GenerateResultAnalysis(people, FakeIa()).execute(cycle_id="c1")
+    assert len(people.enfileirados) == 1 and "result_model" not in people.enfileirados[0]
+    people = PeopleQueConta()
+    GenerateResultAnalysis(people, FakeIa(), shadow_models=("a",)).execute(cycle_id="c1", dry_run=True)
+    assert people.enfileirados == []
+
+
+def test_adaptador_manda_resultModel_no_enfileiramento_so_fora_do_oficial(monkeypatch):
+    corpos: list[dict] = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"enqueued": 0}
+
+    adapter = PeopleHttpAdapter.__new__(PeopleHttpAdapter)
+    monkeypatch.setattr(adapter, "_request", lambda metodo, caminho, json=None, **_k: corpos.append(json) or Resp(),
+                        raising=False)
+    adapter.enqueue_result_analyses("c1")
+    adapter.enqueue_result_analyses("c1", result_model="c", cycle_views=True)
+    assert corpos == [{}, {"cycleViews": True, "resultModel": "c"}]

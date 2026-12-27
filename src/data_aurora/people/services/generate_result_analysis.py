@@ -111,7 +111,11 @@ class GenerateResultAnalysis:
         cost_per_analysis_usd: float = COST_PER_ANALYSIS_USD,
         views: tuple[str, ...] = VIEWS_WITH_ANALYSIS,
         cost_per_view_usd: dict[str, float] | None = None,
+        shadow_models: tuple[str, ...] = (),
     ) -> None:
+        # Modelos de nota em sombra (a, c, d) cujas análises esta instância também enfileira, junto com as do oficial:
+        # nada depende de alguém abrir a tela do modelo. Vazio = só o oficial.
+        self._shadow_models = tuple(m for m in shadow_models if m in RESULT_MODELS and m != RESULT_MODEL_OFFICIAL)
         self._people = people
         self._analyst = analyst
         self._cost_per_analysis = cost_per_analysis_usd
@@ -257,7 +261,28 @@ class GenerateResultAnalysis:
                   enfileiradas=r.enqueued, ja_pendentes=r.already_pending,
                   ja_em_dia=r.already_fresh, nao_elegiveis=r.not_eligible, falhas_mantidas=r.failed_kept,
                   total=r.total, visoes_de_ciclo_enfileiradas=r.cycle_views.enqueued if r.cycle_views else None)
+        if r.status == ENQUEUE_DONE and self._default:
+            self._enqueue_shadow(cycle_id, pessoas, retry_failed, extra)
         return r, versao
+
+    def _enqueue_shadow(self, cycle_id: str, pessoas: frozenset[str], retry_failed: bool, extra: dict) -> None:
+        """Enfileira também as análises dos modelos em sombra, com os mesmos parâmetros do oficial. Falha num modelo
+        não derruba a execução nem os outros (salvo chave recusada): aviso no log e segue."""
+        for modelo in self._shadow_models:
+            try:
+                s = self._people.enqueue_result_analyses(cycle_id, user_ids=tuple(sorted(pessoas)),
+                                                         retry_failed=retry_failed, result_model=modelo, **extra)
+            except UpstreamError as exc:
+                if exc.status in _AUTH_STATUSES:
+                    raise
+                log_event(logger, "generate_result_analysis.enfileirar_modelo", logging.WARNING, ciclo_id=cycle_id,
+                          modelo_nota=modelo, situacao=ENQUEUE_FAILED, status=exc.status, erro=type(exc).__name__)
+                continue
+            log_event(logger, "generate_result_analysis.enfileirar_modelo",
+                      logging.INFO if s.status == ENQUEUE_DONE else logging.WARNING, ciclo_id=cycle_id,
+                      modelo_nota=modelo, situacao=s.status, enfileiradas=s.enqueued, ja_pendentes=s.already_pending,
+                      ja_em_dia=s.already_fresh, nao_elegiveis=s.not_eligible,
+                      visoes_de_ciclo_enfileiradas=s.cycle_views.enqueued if s.cycle_views else None)
 
     def _prompt_version(self) -> dict[str, str] | None:
         """Versão atual do prompt das visões desta instância, perguntada à IA antes de enfileirar: uma análise escrita
