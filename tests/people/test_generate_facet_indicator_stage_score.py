@@ -70,6 +70,16 @@ class FakePeople:
             "managerValidation": [],
         })
 
+    def get_facet_rubric_score_input(self, conversation_id, *, rubric_score_version, stage=1):
+        # Os textos da conversa do colaborador (a mesma entrada que a etapa 1 da nota com indicadores usa).
+        return FacetEvidenceInput(conversation_id, body={
+            "conversationId": conversation_id, "rubricScoreVersion": rubric_score_version,
+            "responses": [{"evidenceId": "e1", "source": "collaborator", "text": TEXTO}],
+            "questions": [{"questionId": "q1", "text": "?", "facetIds": list(self.facetas)}],
+            "items": [{"kind": "facet", "facetId": f} for f in self.facetas],
+            "rows": [{"facetId": f, "status": "com_evidencia", "excerpts": []} for f in self.facetas],
+        })
+
     def save_facet_score(self, conversation_id, body):
         self.gravados.append(body)
         if conversation_id in self.gravacao_nao_elegivel:
@@ -351,3 +361,13 @@ def test_passos_rodam_na_esteira_e_etapa_3_pula_quando_a_2_falha(monkeypatch):
     rodar_esteira(container, ContextoPasso(cycle_id="ciclo", limit=10, max_cost_usd=1.0, dry_run=True),
                   ["nota_indicadores_etapa2", "nota_indicadores_etapa3"])
     assert len(people.gravados) == antes
+
+
+def test_corpo_da_ia_leva_os_textos_do_colaborador_e_os_campos_da_etapa():
+    people, ia = FakePeople(["c1"]), FakeIa()
+    GenerateFacetIndicatorStageScore(people, ia).execute(stage=2, cycle_id="ciclo-1")
+    corpo = ia.corpos[0]
+    assert corpo["stage"] == 2 and corpo["responses"] and corpo["questions"] and corpo["items"]
+    assert "rubricScoreVersion" not in corpo and corpo["previous"] and corpo["managerExcerpts"]
+    # `rows` são os trechos da evidência (dos textos), não as linhas da entrada da etapa.
+    assert all("excerpts" in r for r in corpo["rows"])

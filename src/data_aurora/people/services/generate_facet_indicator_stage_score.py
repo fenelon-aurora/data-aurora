@@ -181,8 +181,15 @@ class GenerateFacetIndicatorStageScore(GenerateFacetIndicatorScore):
             facets = _stage_facets_of(entrada.body)
             if not facets:
                 return self._skip_stage(conversation_id, "sem_facetas", stage), n
-            # O corpo da entrada vai sem mudança, mais a versão da etapa e a etapa; `facetIds` é trocado pelo lote.
-            body = {**entrada.body, "scoreVersion": score_version, "stage": stage}
+            # Os textos (falas do colaborador, perguntas, itens e trechos com origem) vêm da mesma entrada que a etapa 1
+            # usa: a entrada da etapa só traz o material novo e os graus anteriores. Por cima dela vão os campos da
+            # etapa (menos `rows`, que na IA são os trechos da evidência), a versão da etapa e a etapa.
+            textos = self._people.get_facet_rubric_score_input(conversation_id, rubric_score_version=score_version)
+            if textos.body is None:
+                return self._skip_stage(conversation_id, textos.reason, stage), n
+            body = {k: v for k, v in textos.body.items() if k != "rubricScoreVersion"}
+            body.update({k: v for k, v in entrada.body.items() if k != "rows"})
+            body.update({"scoreVersion": score_version, "stage": stage})
 
             rows: list[dict] = []
             meta: dict = {}
