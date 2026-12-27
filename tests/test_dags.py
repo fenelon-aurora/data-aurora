@@ -92,6 +92,9 @@ def test_dag_das_tres_etapas():
     referencia, faixa = dag.get_task("referencia_hard"), dag.get_task("faixa_hard")
     assert referencia.downstream_task_ids == {"faixa_hard"} and faixa.downstream_task_ids == {"ler_gestor"}
     assert faixa.trigger_rule == "all_done" and ler.trigger_rule == "all_done"
+    # Conhecimento observado da hard skill (passo próprio, fora da etapa 1) antes da referência e da faixa.
+    assert dag.get_task("conhecimento_hard").downstream_task_ids == {"referencia_hard"}
+    assert referencia.trigger_rule == "all_done"
     assert ler.downstream_task_ids == {"etapa_2"} and etapa_2.downstream_task_ids == {"etapa_3"}
     assert etapa_3.downstream_task_ids == {"analise"} and not analise.downstream_task_ids
     for tarefa in (ler, etapa_2, etapa_3, analise):

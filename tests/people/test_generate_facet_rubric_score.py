@@ -98,7 +98,8 @@ class FakeIa:
 
     def rubric_score(self, body: dict) -> dict:
         ids = tuple(body["facetIds"])
-        assert 1 <= len(ids) <= 8 and "hard_conhecimento:y" not in ids
+        # A hard skill tem passo próprio (`conhecimento_hard`): nenhum `hard_conhecimento:*` sai do avaliador.
+        assert 1 <= len(ids) <= 8 and not any(f.startswith("hard_conhecimento:") for f in ids)
         self.lotes.append((body["conversationId"], ids))
         for f in ids:
             if f in self.falhar_lote_com:
@@ -356,9 +357,25 @@ def test_adaptador_people_motivo_desconhecido():
             rubric_score_version="v")
 
 
-def test_hard_skill_vai_para_a_ia_como_linha_de_conhecimento():
+def test_hard_skill_nao_vai_para_a_ia_nem_para_o_put_da_rubrica():
+    """Os itens `kind: hard` continuam na entrada, mas a nota de rubrica só avalia facetas (`kind: facet`)."""
+    people, ia = FakePeople({"c1": ["a"], "c2": []}), FakeIa()
+    people.hards["c1"] = ["sql", "python"]
+    people.hards["c2"] = ["sql"]
+    r = GenerateFacetRubricScore(people, ia).execute()
+    assert ia.lotes == [("c1", ("a",))]
+    assert [row["facetId"] for row in people.puts[0]["rows"]] == ["a"]
+    # Conversa só com hard skill: nada para a rubrica, sem chamada à IA.
+    assert r.skipped == ("c2",) and len(people.puts) == 1
+    enviados = [f for _, lote in ia.lotes for f in lote] + [row["facetId"] for p in people.puts for row in p["rows"]]
+    assert not any(f.startswith("hard_conhecimento:") for f in enviados)
+
+
+def test_erro_anterior_de_hard_skill_nao_volta_para_a_rubrica():
     people, ia = FakePeople({"c1": ["a"]}), FakeIa()
     people.hards["c1"] = ["sql"]
+    # Linha antiga gravada quando a hard skill ia junto: o pendente `erro` pede a faceta e a hard skill.
+    people.gravado["c1"] = {"versao": VERSAO, "digest": "d-c1",
+                            "linhas": {"a": "erro", "hard_conhecimento:sql": "erro"}}
     GenerateFacetRubricScore(people, ia).execute()
-    assert ia.lotes == [("c1", ("a", "hard_conhecimento:sql"))]
-    assert [r["facetId"] for r in people.puts[0]["rows"]] == ["a", "hard_conhecimento:sql"]
+    assert ia.lotes == [("c1", ("a",))]

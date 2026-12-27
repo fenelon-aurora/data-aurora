@@ -500,8 +500,8 @@ def _rodar(monkeypatch, capsys, *argv: str, ambiente: str = "dev", lambda_nome: 
 
 
 def test_script_passo_analise_e_o_ultimo_e_so_conta_por_padrao(monkeypatch, capsys):
-    assert _script().PASSOS == ("evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "referencia_hard",
-                                "faixa_hard", "analise", "evolucao")
+    assert _script().PASSOS == ("evidencia", "conhecimento_hard", "etapa_1", "ler_gestor", "etapa_2", "etapa_3",
+                                "referencia_hard", "faixa_hard", "analise", "evolucao")
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--passos", "analise",
                                  "--user-ids", "u1, u2,", "--limite", "5")
     assert codigo == 0
@@ -563,15 +563,23 @@ def test_script_execucao_completa_do_ciclo_termina_na_analise_com_o_teto_que_sob
             return GenerateHardSkillResult("hv", 0)
         return SimpleNamespace(execute=execute)
 
+    from data_aurora.people.domain.hard_skill_knowledge import GenerateHardSkillKnowledgeResult
+
+    def _conhecimento(**_kw):
+        ordem.append("conhecimento_hard")
+        return GenerateHardSkillKnowledgeResult("kv", 0)
+
+    conhecimento = SimpleNamespace(execute=_conhecimento)
     outros = SimpleNamespace(generate_facet_evidence=SimpleNamespace(execute=evidencia),
                              generate_manager_reading=SimpleNamespace(execute=leitura),
                              generate_facet_rubric_score=SimpleNamespace(execute=nota),
                              generate_hard_skill_reference=hard("referencia_hard"),
-                             generate_hard_skill_band=hard("faixa_hard"))
+                             generate_hard_skill_band=hard("faixa_hard"),
+                             generate_hard_skill_knowledge=conhecimento)
     codigo, caso, saida = _rodar(monkeypatch, capsys, "--cycle-id", "c1", "--executar", "--teto-custo-usd", "2",
                                  outros=outros)
-    assert codigo == 0 and ordem == ["evidencia", "etapa_1", "ler_gestor", "etapa_2", "etapa_3", "referencia_hard",
-                                     "faixa_hard"]
+    assert codigo == 0 and ordem == ["evidencia", "conhecimento_hard", "etapa_1", "ler_gestor", "etapa_2", "etapa_3",
+                                     "referencia_hard", "faixa_hard"]
     # A análise roda depois das etapas e da hard skill, no mesmo ciclo, sem filtro de pessoas, com metade do que sobrou
     # do teto ((2 - 3 x 0,5) / 2: o resto é repartido por peso com a Minha Evolução, `data_aurora.esteira`); a Minha
     # Evolução vem por último, com o que sobrou depois da análise (0,5 - 0,3).
@@ -623,8 +631,10 @@ def test_dag_da_analise_compila_e_tem_os_parametros():
 def test_dag_das_etapas_termina_na_analise_com_all_done():
     fonte = (RAIZ / "dags" / "people_generate_facet_rubric_stages.py").read_text(encoding="utf-8")
     ast.parse(fonte)
-    assert 'TASKS = ("referencia_hard", "faixa_hard", "ler_gestor", "etapa_2", "etapa_3", "analise")' in fonte
-    assert "referencia_hard() >> faixa_hard() >> ler_gestor() >> etapa_2() >> etapa_3() >> analise()" in fonte
+    assert ('TASKS = ("conhecimento_hard", "referencia_hard", "faixa_hard", "ler_gestor", "etapa_2", "etapa_3", '
+            '"analise")') in fonte
+    assert ("conhecimento_hard() >> referencia_hard() >> faixa_hard() >> ler_gestor() >> etapa_2() >> etapa_3() "
+            ">> analise()") in fonte
     assert '@task(trigger_rule="all_done", on_success_callback=_avisar_sucesso)' in fonte
 
 

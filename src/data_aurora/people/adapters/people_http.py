@@ -53,6 +53,12 @@ from data_aurora.people.domain.hard_skill import (
     PendingHardSkillReferences,
     SaveHardSkillResult,
 )
+from data_aurora.people.domain.hard_skill_knowledge import (
+    HARD_SKILL_KNOWLEDGE_SAVE_ACTIONS,
+    PendingHardSkillKnowledge,
+    PendingHardSkillKnowledgeConversation,
+    SaveHardSkillKnowledgeResult,
+)
 from data_aurora.shared.domain.entities import ServiceHealth
 from data_aurora.shared.domain.errors import UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
@@ -91,6 +97,9 @@ HARD_SKILL_REFERENCE_SAVE_PATH = "/internal/target-profile-versions/{v}/hard-ski
 HARD_SKILL_BAND_PENDING_PATH = "/internal/hard-skill-bands/pending"
 HARD_SKILL_BAND_INPUT_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}/input"
 HARD_SKILL_BAND_SAVE_PATH = "/internal/conversations/{id}/hard-skill-bands/{c}"
+# Conhecimento observado da hard skill (passo `conhecimento_hard`). Pendentes: `{id}` é o ciclo; gravação: a conversa.
+HARD_SKILL_KNOWLEDGE_PENDING_PATH = "/internal/cycles/{id}/hard-skill-knowledge/pending"
+HARD_SKILL_KNOWLEDGE_SAVE_PATH = "/internal/conversations/{id}/hard-skill-knowledge"
 # People sem a rota de enfileirar publicada (ou ciclo inexistente): a esteira segue com o que já está na fila.
 _ENQUEUE_UNAVAILABLE_STATUSES = (404, 405, 501)
 # A entrada não é elegível: ciclo, perfil-alvo, participação ou resultado oficial ausente (404), visão sem
@@ -693,3 +702,54 @@ class PeopleHttpAdapter:
 
     def save_hard_skill_band(self, pending: PendingHardSkillBand, body: dict) -> SaveHardSkillResult:
         return self._hard_skill_save(self._band_path(HARD_SKILL_BAND_SAVE_PATH, pending), body)
+
+    # ---------------------------------------------------------------- conhecimento observado da hard skill
+
+    def list_pending_hard_skill_knowledge(
+        self, *, knowledge_version: str, cycle_id: str, limit: int = 50
+    ) -> PendingHardSkillKnowledge:
+        """Conversas do ciclo sem conhecimento da hard skill, com outra versão ou entrada, ou com linhas em erro
+        (mesmo formato dos pendentes da nota de rubrica; em `erro`, `competencyIds` opcional = só as a repetir)."""
+        path = _conversation_path(HARD_SKILL_KNOWLEDGE_PENDING_PATH, cycle_id)
+        resp = self._request("GET", path, params={"knowledgeVersion": knowledge_version, "limit": int(limit)})
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        conversations = []
+        for c in body.get("conversations") or []:
+            if not isinstance(c, dict) or not c.get("conversationId"):
+                continue
+            raw = c.get("competencyIds")
+            competency_ids = tuple(str(x) for x in raw if x) if isinstance(raw, list) else None
+            conversations.append(PendingHardSkillKnowledgeConversation(
+                conversation_id=str(c["conversationId"]),
+                cycle_id=str(c.get("cycleId") or cycle_id),
+                company_id=str(c.get("companyId") or ""),
+                input_digest=str(c.get("inputDigest") or ""),
+                motivo=str(c.get("motivo") or "nova"),
+                competency_ids=competency_ids,
+            ))
+        return PendingHardSkillKnowledge(
+            knowledge_version=str(body.get("knowledgeVersion") or knowledge_version),
+            total=int(body.get("total", len(conversations)) or 0),
+            conversations=tuple(conversations),
+        )
+
+    def save_hard_skill_knowledge(self, conversation_id: str, body: dict) -> SaveHardSkillKnowledgeResult:
+        path = _conversation_path(HARD_SKILL_KNOWLEDGE_SAVE_PATH, conversation_id)
+        resp = self._request("PUT", path, json=body)
+        if resp.status_code == 409:
+            code = _error_code(resp)
+            if code == "input_changed":
+                current = _json(resp, path).get("currentDigest")
+                return SaveHardSkillKnowledgeResult("conflict", current_digest=str(current or ""))
+            if code == "not_eligible":
+                return SaveHardSkillKnowledgeResult("not_eligible")
+            raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), 409)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        result = _json(resp, path)
+        action = str(result.get("action") or "")
+        if action not in HARD_SKILL_KNOWLEDGE_SAVE_ACTIONS:
+            raise UpstreamError(SERVICE, f"{path} ação desconhecida: {action[:40]}", resp.status_code)
+        return SaveHardSkillKnowledgeResult(action, rows=int(result.get("rows") or 0))

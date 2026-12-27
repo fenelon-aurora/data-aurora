@@ -7,6 +7,7 @@ from data_aurora.ia.adapters.ia_http import IaHttpAdapter
 from data_aurora.ia.adapters.ia_lambda import (
     EVENT_FACET_INDICATOR_SCORE,
     EVENT_HARD_SKILL_BAND,
+    EVENT_HARD_SKILL_KNOWLEDGE,
     EVENT_HARD_SKILL_REFERENCE,
     EVENT_MANAGER_READING,
     EVENT_RESULT_ANALYSIS,
@@ -21,6 +22,7 @@ from data_aurora.people.services.generate_facet_indicator_score import GenerateF
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_hard_skill_band import GenerateHardSkillBand
+from data_aurora.people.services.generate_hard_skill_knowledge import GenerateHardSkillKnowledge
 from data_aurora.people.services.generate_hard_skill_reference import GenerateHardSkillReference
 from data_aurora.people.services.generate_manager_reading import GenerateManagerReading
 from data_aurora.people.services.generate_result_analysis import COST_PER_EVOLUTION_USD, GenerateResultAnalysis
@@ -58,6 +60,8 @@ class Container:
     generate_hard_skill_band: GenerateHardSkillBand | None = None
     # Modelo A com indicadores (nota em sombra; passo `nota_indicadores`, opcional por `ESTEIRA_NOTA_INDICADORES`).
     generate_facet_indicator_score: GenerateFacetIndicatorScore | None = None
+    # Conhecimento observado da hard skill (passo `conhecimento_hard`, fora da nota de rubrica).
+    generate_hard_skill_knowledge: GenerateHardSkillKnowledge | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -118,12 +122,19 @@ def build_container(settings: Settings | None = None) -> Container:
                                   event=EVENT_FACET_INDICATOR_SCORE)
             if settings.ia_rubric_score_lambda else None
         )
+        # Conhecimento observado da hard skill: também pela mesma Lambda de worker (`ia.hard_skill.knowledge`).
+        knowledge_invoker = (
+            IaRubricLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region,
+                                  event=EVENT_HARD_SKILL_KNOWLEDGE)
+            if settings.ia_rubric_score_lambda else None
+        )
         ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker,
                            manager_reading_invoker=manager_reading_invoker,
                            result_analysis_invoker=result_analysis_invoker,
                            hard_skill_reference_invoker=hard_reference_invoker,
                            hard_skill_band_invoker=hard_band_invoker,
-                           facet_indicator_score_invoker=indicator_invoker)
+                           facet_indicator_score_invoker=indicator_invoker,
+                           hard_skill_knowledge_invoker=knowledge_invoker)
         # Soma o consumo que a IA informa nas respostas, por passo da esteira (D-07); não muda nenhuma chamada.
         ia = MedidorConsumoIA(ia)
         container = Container(
@@ -143,6 +154,7 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_hard_skill_reference=GenerateHardSkillReference(people, ia),
             generate_hard_skill_band=GenerateHardSkillBand(people, ia),
             generate_facet_indicator_score=GenerateFacetIndicatorScore(people, ia),
+            generate_hard_skill_knowledge=GenerateHardSkillKnowledge(people, ia),
         )
         logger.info("Completed build_container")
         return container

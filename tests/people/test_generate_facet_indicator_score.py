@@ -286,7 +286,7 @@ def test_variavel_liga_o_passo_logo_depois_da_etapa_1():
     desligada = tuple(p.nome for p in passos_da_esteira(False))
     ligada = [p.nome for p in passos_da_esteira(True)]
     assert "nota_indicadores" not in desligada
-    assert ligada[:3] == ["evidencia", "etapa_1", "nota_indicadores"]
+    assert ligada[0] == "evidencia" and ligada[ligada.index("etapa_1") + 1] == "nota_indicadores"
     assert [n for n in ligada if n != "nota_indicadores"] == list(desligada)
     passo = next(p for p in passos_da_esteira(True) if p.nome == "nota_indicadores")
     assert passo.depende_de == ("evidencia",)

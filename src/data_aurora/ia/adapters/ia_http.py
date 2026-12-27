@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import requests
 
 from data_aurora.people.domain.hard_skill import HardSkillBandVersion, HardSkillReferenceVersion
+from data_aurora.people.domain.hard_skill_knowledge import HardSkillKnowledgeVersion
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion
 from data_aurora.shared.domain.errors import ExtractionVersionMismatchError, UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
@@ -46,6 +47,9 @@ HARD_SKILL_BAND_PATH = "/api/v1/ia/internal/hard-skill-band"
 # Modelo A com indicadores (ia-aurora `docs/contracts/facet-indicator-score-internal.md`); por ora só em dev.
 FACET_INDICATOR_SCORE_VERSION_PATH = "/api/v1/ia/internal/facet-indicator-score/version"
 FACET_INDICATOR_SCORE_PATH = "/api/v1/ia/internal/facet-indicator-score"
+# Conhecimento observado da hard skill, passo próprio (`conhecimento_hard`), fora da nota de rubrica.
+HARD_SKILL_KNOWLEDGE_VERSION_PATH = "/api/v1/ia/internal/hard-skill-knowledge/version"
+HARD_SKILL_KNOWLEDGE_PATH = "/api/v1/ia/internal/hard-skill-knowledge"
 
 
 def _error_code(resp: requests.Response) -> str:
@@ -84,7 +88,9 @@ class IaHttpAdapter:
         hard_skill_reference_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_band_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         facet_indicator_score_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        hard_skill_knowledge_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
+        self._hard_skill_knowledge_invoker = hard_skill_knowledge_invoker
         self._facet_indicator_score_invoker = facet_indicator_score_invoker
         self._hard_skill_reference_invoker = hard_skill_reference_invoker
         self._hard_skill_band_invoker = hard_skill_band_invoker
@@ -358,4 +364,38 @@ class IaHttpAdapter:
             return saida
         if status == 409 and code == "score_version_mismatch":
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("scoreVersion") or ""))
+        raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    # ---------------------------------------------------------------- conhecimento observado da hard skill
+
+    def hard_skill_knowledge_version(self) -> HardSkillKnowledgeVersion:
+        """`knowledgeVersion` do conhecimento observado da hard skill (`GET .../hard-skill-knowledge/version`)."""
+        path = HARD_SKILL_KNOWLEDGE_VERSION_PATH
+        resp = self._call("GET", path)
+        if resp.status_code != 200:
+            raise UpstreamError(SERVICE, f"{path} recusado {_error_code(resp)}".strip(), resp.status_code)
+        body = _json(resp, path)
+        version = str(body.get("knowledgeVersion") or "")
+        if not version:
+            raise UpstreamError(SERVICE, f"{path} sem knowledgeVersion", resp.status_code)
+        return HardSkillKnowledgeVersion(version, model=str(body.get("model") or ""))
+
+    def hard_skill_knowledge(self, body: dict) -> dict:
+        """Conhecimento observado de um lote de hard skills (`competencyIds`, até 8) de uma conversa. Pela Lambda de
+        worker (evento `ia.hard_skill.knowledge`) quando configurada, senão pela rota HTTP. 409 (versão que não bate)
+        vale para a execução inteira."""
+        path = HARD_SKILL_KNOWLEDGE_PATH
+        if self._hard_skill_knowledge_invoker is not None:
+            status, saida = self._hard_skill_knowledge_invoker(body)
+            code = str(saida.get("code") or "")
+        else:
+            resp = self._call("POST", path, json=body)
+            status = resp.status_code
+            if status == 200:
+                return _json(resp, path)
+            code, saida = _error_code(resp), {}
+        if status == 200:
+            return saida
+        if status == 409:
+            raise ExtractionVersionMismatchError(SERVICE, str(body.get("knowledgeVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)

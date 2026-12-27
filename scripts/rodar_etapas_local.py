@@ -1,5 +1,5 @@
-"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → etapas 1, gestor, 2 e 3 da nota → referência e
-faixa das hard skills → Análise da Aurora → Minha Evolução).
+"""Roda fora do Airflow a esteira de geração de um ciclo (evidência → conhecimento da hard skill → etapas 1, gestor, 2
+e 3 da nota → referência e faixa das hard skills → Análise da Aurora → Minha Evolução).
 
 Um comando só: sem `--passos`, roda todos os passos de `data_aurora.esteira.PASSOS`, na ordem, para o ciclo dado (é o
 que a DAG `people_generate_cycle_results` faz depois do encerramento da coleta). Para testar em dev, onde não há
@@ -39,6 +39,11 @@ referência atual (US$ 0,02 por item, nunca medido). Sem `--executar`, os dois s
 contagem mostra também quantos itens esperam a referência (`waiting_reference`). Os dois rodam depois da etapa 3 e
 antes da análise; `faixa_hard` depende de `referencia_hard` (referência em falha pula a faixa; sem nada a fazer, não).
 A análise e a Minha Evolução nunca esperam pelos passos de hard skill.
+
+`conhecimento_hard` (sempre na lista, logo depois de `evidencia`): o conhecimento observado em cada hard skill, passo
+próprio desde que saiu da etapa 1 (que agora só avalia facetas). Lotes de até 8 hard skills por conversa; conversa sem
+hard skill no perfil não chama a IA. US$ 0,05 por chamada, estimativa. `faixa_hard` depende dele e de
+`referencia_hard`. Só contar os pendentes dele: `--passos conhecimento_hard` (sem `--executar`).
 
 `ESTEIRA_NOTA_INDICADORES=1` acrescenta o passo `nota_indicadores` (Modelo A com indicadores, nota em sombra; rota da
 IA só em dev), logo depois de `etapa_1`: `--passos nota_indicadores` roda só ele (US$ 0,01 por faceta, nunca medido).

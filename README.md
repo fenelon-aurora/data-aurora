@@ -64,7 +64,8 @@ ninguém precisa abrir tela. A coleta fecha pelo agendador (prazo vencido) ou pe
 people_close_expired_collections (00:05)
   encerrar ──► ciclos_para_gerar ──► disparar_geracao ──(TriggerDagRunOperator, conf={"cycle_id"})──►
   people_generate_cycle_results (uma execução por ciclo, max_active_runs=1)
-  evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → analise → resumo
+  evidencia → conhecimento_hard → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard → faixa_hard
+  → analise → evolucao → resumo
 ```
 
 - `ciclos_para_gerar` junta os ciclos que `encerrar` acabou de encerrar e os encerrados à mão pelo RH nos últimos
@@ -78,10 +79,21 @@ people_close_expired_collections (00:05)
   DAG cria uma tarefa por passo. Acrescentar um passo = **uma linha** em `PASSOS`:
   `Passo("nome", executar, depende_de=("passo_anterior",), peso=1)`, com `executar(container, ctx) -> dict` (resumo
   só com contagens e custo, no formato dos outros passos) no módulo da sua frente.
-- **Ordem:** `evidencia → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard → faixa_hard → analise
-  (por_pessoa e visões do ciclo) → evolucao (Minha Evolução)`. `faixa_hard` depende de `referencia_hard`; `evolucao`
+- **Ordem:** `evidencia → conhecimento_hard → etapa_1 → ler_gestor → etapa_2 → etapa_3 → referencia_hard →
+  faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução)`. `faixa_hard` depende de
+  `referencia_hard` e de `conhecimento_hard`; `evolucao`
   depende de `analise`; a análise não depende das etapas nem da hard skill (a nota já gravada basta). Antes de
   enfileirar, a análise pergunta à IA a versão do prompt e manda `promptVersion` (`{visão: versão}`) ao People.
+- **Conhecimento observado da hard skill (`conhecimento_hard`):** passo próprio, sempre na lista, depende de
+  `evidencia`. Antes ia dentro da etapa 1 (`hard_conhecimento:<competencyId>`); agora a etapa 1 só avalia facetas
+  (`kind: facet`) e ignora os itens `kind: hard`. Fluxo: `knowledgeVersion` na IA
+  (`GET /api/v1/ia/internal/hard-skill-knowledge/version`) → pendentes do ciclo no People
+  (`GET /internal/cycles/:cycleId/hard-skill-knowledge/pending?knowledgeVersion=`) → por conversa,
+  `facet-evidence-input` → IA em lotes de até 8 `competencyIds` (`ia.hard_skill.knowledge` pela Lambda de
+  `IA_RUBRIC_SCORE_LAMBDA`, ou `POST /api/v1/ia/internal/hard-skill-knowledge`) → `PUT
+  /internal/conversations/:id/hard-skill-knowledge` (`inputDigest` da entrada, `knowledgeVersion`, `model`, `rows`).
+  Conversa sem hard skill no perfil não chama a IA. US$ 0,05 por chamada (estimativa do avaliador). Peso 0,15, tirado
+  da etapa 1 (que passou de 1 para 0,85): ~3 hard skills para 15 a 20 facetas por perfil.
 - **Regras:** todas as tarefas com `all_done` (passo sem trabalho ou em falha não impede os seguintes); passo cuja
   dependência falhou ou foi pulada é pulado (`skipped`); teto de custo da execução inteira repartido pelo `peso` entre
   o passo e os seguintes (o que um passo não gasta passa adiante; peso 0 = sem teto próprio, caso da evidência);
@@ -147,6 +159,7 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `IA_SERVICE_KEY_SECRET_ID` | `ia/prod/internal-service-key` (padrão: `ia/<ambiente>/internal-service-key`) | segredo JSON `{"service_key": "..."}` (aceita também `key`) enviado em `x-aurora-service-key` |
 | `HTTP_TIMEOUT_SECONDS` | `30` | timeout das chamadas HTTP |
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
+| `IA_RUBRIC_SCORE_LAMBDA` | `service-lb-ia-pa2-worker-dev` | Lambda de worker da IA: quando definida, as chamadas longas vão por invocação direta (300 s) em vez da rota HTTP (24 s), cada uma com o seu evento (`ia.facet.rubric_score`, `ia.manager.reading`, `ia.result.analysis`, `ia.hard_skill.reference`, `ia.hard_skill.band`, `ia.facet.indicator_score`, `ia.hard_skill.knowledge`) |
 | `ESTEIRA_NOTA_INDICADORES` | `1` | liga o passo `nota_indicadores` da esteira (Modelo A com indicadores, nota em sombra na `facet_score`, ia-aurora `docs/contracts/facet-indicator-score-internal.md`), logo depois de `etapa_1` e dependente de `evidencia`. Desligado (padrão), o passo não entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): a rota da IA só existe em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, vai pela Lambda de worker com o evento `ia.facet.indicator_score`. Custo estimado: US$ 0,01 por faceta, nunca medido |
 
 ## Deploy

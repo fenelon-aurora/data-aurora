@@ -5,6 +5,9 @@
 2. lista no People as conversas sem nota, com nota de outra versão ou entrada, ou com facetas em erro;
 3. por conversa: entrada no People → IA em lotes de até 8 facetas → uma gravação no People.
 
+Só facetas (`kind: facet`): os itens `kind: hard` da entrada são ignorados aqui; o conhecimento observado da hard
+skill é o passo próprio `conhecimento_hard` (`generate_hard_skill_knowledge.py`).
+
 Regras de gravação do People:
 - versão ou entrada diferentes da gravada: o PUT substitui todas as linhas, então os lotes da IA são juntados e a
   conversa vai inteira num PUT só;
@@ -69,6 +72,12 @@ def _facets_of(body: dict) -> list[str]:
         elif item.get("kind") == "hard" and item.get("competencyId"):
             seen.setdefault(f"{HARD_SKILL_PREFIX}{item['competencyId']}", None)
     return list(seen)
+
+
+def _rubric_facets_of(body: dict) -> list[str]:
+    """Só as facetas (`kind: facet`) da entrada: a hard skill (`kind: hard`) tem passo próprio (`conhecimento_hard`,
+    `generate_hard_skill_knowledge`) e nunca sai daqui como `hard_conhecimento:*`."""
+    return [f for f in _facets_of(body) if not f.startswith(HARD_SKILL_PREFIX)]
 
 
 def _llm_calls(row: dict) -> int:
@@ -279,7 +288,9 @@ class GenerateFacetRubricScore:
     ) -> list[str]:
         """Todas as facetas da entrada (etapas 2 e 3: as de `facetIds`, só as com insumo novo), ou só as que o People
         mandou repetir (motivo `erro`)."""
-        available = _facets_of(entrada.body or {}) if stage == 1 else _stage_facets_of(entrada.body or {})
+        available = _rubric_facets_of(entrada.body or {}) if stage == 1 else _stage_facets_of(entrada.body or {})
+        # Nenhuma etapa manda hard skill para a IA (passo próprio `conhecimento_hard`).
+        available = [f for f in available if not f.startswith(HARD_SKILL_PREFIX)]
         if conversation.motivo != "erro" or conversation.facet_ids is None:
             return available
         wanted = set(conversation.facet_ids)
