@@ -862,6 +862,9 @@ class PeopleHttpAdapter:
                 "facetId": str(r["facetId"]),
                 "positionLevel": r.get("positionLevel"),
                 "indicadores": dict(r["indicadores"]) if isinstance(r.get("indicadores"), dict) else None,
+                # Indicadores que o gestor contrariou (etapas 2 e 3 somadas): a IA só usa no critério de sem evidência.
+                **({"contrariados": [str(c) for c in r["contrariados"]]}
+                   if isinstance(r.get("contrariados"), list) and r["contrariados"] else {}),
             }
             for r in body.get("rows") or []
             if isinstance(r, dict) and r.get("key") and r.get("facetId")
