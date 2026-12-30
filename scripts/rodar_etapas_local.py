@@ -55,6 +55,15 @@ voltas de até 500 linhas (`--limite` não vale para ele). Só contar os pendent
         --passos indicadores_1,indicadores_2,indicadores_3,calcular_notas
 Recalcular as notas sem extrair nada (mudou calibração, constante ou parâmetro): `--passos calcular_notas --executar`.
 
+`modelo_h` (logo depois de `calcular_notas`, de que depende): o Modelo H em sombra, pelo worker da IA, que escolhe
+entre as notas F e G e só chama o modelo onde elas divergem (cerca de 13% das facetas; perto de US$ 0,05 cada). Roda
+no ciclo inteiro, em voltas de 50 linhas, até não faltar nada ou acabar o teto (`--limite` não vale para ele). Também a
+contagem vai pelo worker: sem `IA_RUBRIC_SCORE_LAMBDA`, ou sem a rota no People, é passo sem trabalho. A contagem mostra
+`pending_total` e, entre as primeiras 500 linhas, quantas precisariam do modelo (`with_judge`):
+    ESTEIRA_NOTA_INDICADORES=1 IA_RUBRIC_SCORE_LAMBDA=service-lb-ia-pa2-worker-dev ... \
+        python scripts/rodar_etapas_local.py --cycle-id <uuid> --passos modelo_h
+Para decidir e gravar: `--passos modelo_h --executar --teto-custo-usd 2`.
+
 Com a mesma variável entra o Modelo E em sombra (`CONTRATO-MODELOS-EFG.md`): `etapa_1_e` (logo depois de
 `indicadores_1`), `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`), o
 avaliador de rubrica com `resultModel=e` (US$ 0,05 por chamada, como o B). Rota ainda não publicada na IA ou no People =

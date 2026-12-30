@@ -378,10 +378,10 @@ def test_ordem_dependencias_e_pesos_dos_passos():
     ligada = passos_da_esteira(True)
     assert [p.nome for p in ligada] == [
         "evidencia", "conhecimento_hard", "etapa_1", "indicadores_1", "etapa_1_e", "ler_gestor", "etapa_2", "etapa_3",
-        "indicadores_2", "indicadores_3", "calcular_notas", "etapa_2_e", "etapa_3_e", "referencia_hard", "faixa_hard",
-        "analise", "evolucao"]
-    sombra = {"indicadores_1", "indicadores_2", "indicadores_3", "calcular_notas", "etapa_1_e", "etapa_2_e",
-              "etapa_3_e"}
+        "indicadores_2", "indicadores_3", "calcular_notas", "modelo_h", "etapa_2_e", "etapa_3_e", "referencia_hard",
+        "faixa_hard", "analise", "evolucao"]
+    sombra = {"indicadores_1", "indicadores_2", "indicadores_3", "calcular_notas", "modelo_h", "etapa_1_e",
+              "etapa_2_e", "etapa_3_e"}
     assert [p.nome for p in passos_da_esteira(False)] == [p.nome for p in ligada if p.nome not in sombra]
     passos = {p.nome: p for p in ligada}
     assert passos["indicadores_1"].depende_de == ("evidencia",)

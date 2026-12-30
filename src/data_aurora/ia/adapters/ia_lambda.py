@@ -28,6 +28,8 @@ EVENT_HARD_SKILL_BAND = "ia.hard_skill.band"
 EVENT_FACET_INDICATORS = "ia.facet.indicators"
 # Conhecimento observado da hard skill (passo `conhecimento_hard`): mesma Lambda de worker.
 EVENT_HARD_SKILL_KNOWLEDGE = "ia.hard_skill.knowledge"
+# Modelo H em lote (ia-aurora `docs/contracts/facet-model-h-worker.md`): mesma Lambda, outro formato de evento.
+KIND_FACET_MODEL_H = "facet_model_h"
 READ_TIMEOUT_SECONDS = 310.0
 
 
@@ -50,10 +52,13 @@ class IaRubricLambdaInvoker:
                 read_timeout=READ_TIMEOUT_SECONDS, connect_timeout=10, retries={"max_attempts": 0}))
         return self._client
 
+    def _payload(self, body: dict) -> dict:
+        return {"evento": self._event, "body": body}
+
     def __call__(self, body: dict) -> tuple[int, dict]:
         """Devolve `(status, corpo)` no mesmo formato que a rota HTTP devolveria."""
         inicio = time.monotonic()
-        payload = json.dumps({"evento": self._event, "body": body}).encode("utf-8")
+        payload = json.dumps(self._payload(body)).encode("utf-8")
         try:
             resp = self._lambda().invoke(FunctionName=self._function_name, InvocationType="RequestResponse",
                                          Payload=payload)
@@ -81,3 +86,13 @@ class IaRubricLambdaInvoker:
         log_event(logger, "ia.lambda", logging.INFO if status < 400 else logging.ERROR,
                   funcao=self._function_name, evento_ia=self._event, status=status, latencia_ms=latencia)
         return status, saida["body"]
+
+
+class IaModelHLambdaInvoker(IaRubricLambdaInvoker):
+    """Evento `facet_model_h`: os campos vão no próprio evento, com `kind`, sem `body`."""
+
+    def __init__(self, function_name: str, region: str, client: object | None = None) -> None:
+        super().__init__(function_name, region, client, event=KIND_FACET_MODEL_H)
+
+    def _payload(self, body: dict) -> dict:
+        return {**body, "kind": self._event}

@@ -16,7 +16,7 @@ import requests
 from data_aurora.people.domain.hard_skill import HardSkillBandVersion, HardSkillReferenceVersion
 from data_aurora.people.domain.hard_skill_knowledge import HardSkillKnowledgeVersion
 from data_aurora.shared.domain.entities import ExtractionVersion, RubricScorerVersion
-from data_aurora.shared.domain.errors import ExtractionVersionMismatchError, UpstreamError
+from data_aurora.shared.domain.errors import ConfigError, ExtractionVersionMismatchError, UpstreamError
 from data_aurora.shared.logging import get_logger, log_event
 
 logger = get_logger(__name__)
@@ -92,7 +92,9 @@ class IaHttpAdapter:
         hard_skill_band_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         facet_indicators_invoker: Callable[[dict], tuple[int, dict]] | None = None,
         hard_skill_knowledge_invoker: Callable[[dict], tuple[int, dict]] | None = None,
+        facet_model_h_invoker: Callable[[dict], tuple[int, dict]] | None = None,
     ) -> None:
+        self._facet_model_h_invoker = facet_model_h_invoker
         self._hard_skill_knowledge_invoker = hard_skill_knowledge_invoker
         self._facet_indicators_invoker = facet_indicators_invoker
         self._hard_skill_reference_invoker = hard_skill_reference_invoker
@@ -406,6 +408,18 @@ class IaHttpAdapter:
         if status == 409:
             raise ExtractionVersionMismatchError(SERVICE, str(body.get("knowledgeVersion") or ""))
         raise UpstreamError(SERVICE, f"{path} recusado {code}".strip(), status)
+
+    def facet_model_h(self, body: dict) -> dict:
+        """Um lote do Modelo H (`{cycleId, limit, dryRun, maxCostUsd}`): o worker lista, decide e grava no People. Só
+        pela Lambda de worker; a IA não tem rota HTTP para isso."""
+        if self._facet_model_h_invoker is None:
+            raise ConfigError("o passo modelo_h exige IA_RUBRIC_SCORE_LAMBDA (a IA só atende por invocação)")
+        status, saida = self._facet_model_h_invoker(body)
+        if status != 200:
+            raise UpstreamError(SERVICE, f"facet_model_h recusado {saida.get('code') or ''}".strip(), status)
+        # `consumo` na forma que o medidor da esteira soma.
+        return {**saida, "consumo": {"tentativas": saida.get("llmCalls"), "tokensEntrada": saida.get("tokensEntrada"),
+                                     "tokensSaida": saida.get("tokensSaida")}}
 
     # ---------------------------------------------------------------- cálculo das notas A, C, D, F e G (sem LLM)
 

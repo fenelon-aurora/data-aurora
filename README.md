@@ -119,6 +119,16 @@ people_close_expired_collections (00:05)
   `pending_total`, `updated`, `created`, `retired`, `ignored`, `people_skipped` (`otherModel`, `withoutGrades`: linhas
   que o People deixa fora da lista), `without_position_level`, `errors`. Caso de uso:
   `people/services/calculate_facet_scores.py`.
+- **Modelo H em sombra (só com `ESTEIRA_NOTA_INDICADORES=1`):** `modelo_h`, logo depois de `calcular_notas` (que, em
+  falha, o pula). Só pela Lambda de `IA_RUBRIC_SCORE_LAMBDA`, com o evento `kind: facet_model_h` (ia-aurora
+  `docs/contracts/facet-model-h-worker.md`): o worker lista os pendentes no People, escolhe entre as notas F e G (com o
+  modelo só onde elas divergem) e grava. A esteira invoca em voltas de 50 linhas, com o que sobrou do teto do passo, até
+  `remaining` 0, o teto acabar ou uma volta não avançar. `dry_run`: uma invocação que só conta (até 500 linhas). Lambda não
+  configurada ou rota ausente no People = sem trabalho, com aviso. Invocação que falha para o passo; sem nada gravado, ele
+  falha. Peso 0,4; perto de US$ 0,05 por decisão. Resumo: `pending_total`, `remaining`, `without_judge`, `with_judge`,
+  `chose_f`, `chose_g`, `review`, `no_evidence`, `not_scorable` (não dão para calcular e seguem pendentes),
+  `failure_reasons`, `rounds`, `no_progress`, `errors`. Caso de uso:
+  `people/services/generate_facet_model_h.py`.
 - **Modelo E em sombra (só com `ESTEIRA_NOTA_INDICADORES=1`; `CONTRATO-MODELOS-EFG.md` §1.5):** `etapa_1_e` (logo
   depois de `indicadores_1`; depende de `evidencia`), e depois de `indicadores_3`/`calcular_notas`,
   `etapa_2_e` (depende de `ler_gestor` e `etapa_1_e`) e `etapa_3_e` (depende de `etapa_2_e`). O mesmo caso de uso do
@@ -200,8 +210,8 @@ Variable `data_aurora_<chave em minúsculas>` (Admin → Variables). Variable nu
 | `IA_SERVICE_KEY_SECRET_ID` | `ia/prod/internal-service-key` (padrão: `ia/<ambiente>/internal-service-key`) | segredo JSON `{"service_key": "..."}` (aceita também `key`) enviado em `x-aurora-service-key` |
 | `HTTP_TIMEOUT_SECONDS` | `30` | timeout das chamadas HTTP |
 | `AWS_REGION` | `us-east-1` | região do Secrets Manager |
-| `IA_RUBRIC_SCORE_LAMBDA` | `service-lb-ia-pa2-worker-dev` | Lambda de worker da IA: quando definida, as chamadas longas vão por invocação direta (300 s) em vez da rota HTTP (24 s), cada uma com o seu evento (`ia.facet.rubric_score`, `ia.manager.reading`, `ia.result.analysis`, `ia.hard_skill.reference`, `ia.hard_skill.band`, `ia.facet.indicators`, `ia.hard_skill.knowledge`) |
-| `ESTEIRA_NOTA_INDICADORES` | `1` | liga na esteira os passos em sombra: `indicadores_1`, `indicadores_2` e `indicadores_3` (extração de indicadores, ia-aurora `docs/contracts/facet-indicators-internal.md`), `calcular_notas` (notas A, C, D, F e G, sem LLM) e os do Modelo E; ver "Esteira de geração". Desligado (padrão), nenhum entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): as rotas da IA só existem em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, a extração vai pela Lambda de worker com o evento `ia.facet.indicators`; o cálculo é sempre HTTP. Custo estimado: US$ 0,01 por faceta extraída, nunca medido |
+| `IA_RUBRIC_SCORE_LAMBDA` | `service-lb-ia-pa2-worker-dev` | Lambda de worker da IA: quando definida, as chamadas longas vão por invocação direta (300 s) em vez da rota HTTP (24 s), cada uma com o seu evento (`ia.facet.rubric_score`, `ia.manager.reading`, `ia.result.analysis`, `ia.hard_skill.reference`, `ia.hard_skill.band`, `ia.facet.indicators`, `ia.hard_skill.knowledge` e, no passo `modelo_h`, `kind: facet_model_h`) |
+| `ESTEIRA_NOTA_INDICADORES` | `1` | liga na esteira os passos em sombra: `indicadores_1`, `indicadores_2` e `indicadores_3` (extração de indicadores, ia-aurora `docs/contracts/facet-indicators-internal.md`), `calcular_notas` (notas A, C, D, F e G, sem LLM), `modelo_h` (Modelo H) e os do Modelo E; ver "Esteira de geração". Desligado (padrão), nenhum entra em `PASSOS`. Lida só do ambiente, ao importar a esteira (não de Airflow Variable): as rotas da IA só existem em dev por enquanto. Com `IA_RUBRIC_SCORE_LAMBDA`, a extração vai pela Lambda de worker com o evento `ia.facet.indicators`; o cálculo é sempre HTTP. Custo estimado: US$ 0,01 por faceta extraída, nunca medido |
 | `ESTEIRA_ANALISE_MODELOS` | `a,c,d,e,f,g` | modelos em sombra cujas análises da Aurora o passo `analise` enfileira junto com as do oficial (lista separada por vírgula entre `a,c,d,e,f,g`; valor inválido é ignorado com aviso). Sem a variável (ou vazia): `a,c,d` com `ESTEIRA_NOTA_INDICADORES=1`, nenhum sem ela. Com `ESTEIRA_NOTA_INDICADORES=1` entram também os passos `etapa_1_e`, `etapa_2_e`, `etapa_3_e` (Modelo E); ver "Esteira de geração" |
 
 ## Deploy

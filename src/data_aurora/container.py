@@ -12,6 +12,7 @@ from data_aurora.ia.adapters.ia_lambda import (
     EVENT_HARD_SKILL_REFERENCE,
     EVENT_MANAGER_READING,
     EVENT_RESULT_ANALYSIS,
+    IaModelHLambdaInvoker,
     IaRubricLambdaInvoker,
 )
 from data_aurora.people.adapters.people_http import PeopleHttpAdapter
@@ -21,6 +22,7 @@ from data_aurora.people.services.close_expired_collections import CloseExpiredCo
 from data_aurora.people.services.cycles_to_generate import CyclesToGenerate
 from data_aurora.people.services.generate_facet_evidence import GenerateFacetEvidence
 from data_aurora.people.services.generate_facet_indicators import GenerateFacetIndicators
+from data_aurora.people.services.generate_facet_model_h import GenerateFacetModelH
 from data_aurora.people.services.generate_facet_rubric_score import GenerateFacetRubricScore
 from data_aurora.people.services.generate_facet_score import GenerateFacetScore
 from data_aurora.people.services.generate_hard_skill_band import GenerateHardSkillBand
@@ -68,6 +70,8 @@ class Container:
     generate_facet_rubric_score_e: GenerateFacetRubricScore | None = None
     # Notas A, C, D, F e G a partir dos indicadores gravados, sem LLM (passo `calcular_notas`).
     calculate_facet_scores: CalculateFacetScores | None = None
+    # Modelo H em lote, pelo worker da IA (passo `modelo_h`).
+    generate_facet_model_h: GenerateFacetModelH | None = None
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -134,13 +138,19 @@ def build_container(settings: Settings | None = None) -> Container:
                                   event=EVENT_HARD_SKILL_KNOWLEDGE)
             if settings.ia_rubric_score_lambda else None
         )
+        # Modelo H em lote: também pela mesma Lambda de worker (`kind: facet_model_h`); não existe rota HTTP.
+        model_h_invoker = (
+            IaModelHLambdaInvoker(settings.ia_rubric_score_lambda, settings.aws_region)
+            if settings.ia_rubric_score_lambda else None
+        )
         ia = IaHttpAdapter(ia_api_url, ia_service_key, settings.http_timeout_seconds, rubric_invoker=rubric_invoker,
                            manager_reading_invoker=manager_reading_invoker,
                            result_analysis_invoker=result_analysis_invoker,
                            hard_skill_reference_invoker=hard_reference_invoker,
                            hard_skill_band_invoker=hard_band_invoker,
                            facet_indicators_invoker=indicators_invoker,
-                           hard_skill_knowledge_invoker=knowledge_invoker)
+                           hard_skill_knowledge_invoker=knowledge_invoker,
+                           facet_model_h_invoker=model_h_invoker)
         # Soma o consumo que a IA informa nas respostas, por passo da esteira (D-07); não muda nenhuma chamada.
         ia = MedidorConsumoIA(ia)
         container = Container(
@@ -166,6 +176,7 @@ def build_container(settings: Settings | None = None) -> Container:
             generate_hard_skill_knowledge=GenerateHardSkillKnowledge(people, ia),
             generate_facet_rubric_score_e=GenerateFacetRubricScore(people, ia, result_model="e"),
             calculate_facet_scores=CalculateFacetScores(people, ia),
+            generate_facet_model_h=GenerateFacetModelH(ia),
         )
         logger.info("Completed build_container")
         return container

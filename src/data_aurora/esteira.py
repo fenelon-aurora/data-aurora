@@ -40,6 +40,7 @@ from data_aurora.people.services.facet_rubric_stages import (
     stage_summary,
 )
 from data_aurora.people.services.generate_facet_indicators import facet_indicators_summary
+from data_aurora.people.services.generate_facet_model_h import facet_model_h_summary
 from data_aurora.people.services.generate_hard_skill_band import hard_skill_band_summary
 from data_aurora.people.services.generate_hard_skill_knowledge import hard_skill_knowledge_summary
 from data_aurora.people.services.generate_hard_skill_reference import hard_skill_reference_summary
@@ -128,6 +129,13 @@ def _calcular_notas(container: Any, ctx: ContextoPasso) -> dict:
     return calculate_facet_scores_summary(r, ctx.cycle_id, ctx.max_cost_usd)
 
 
+def _modelo_h(container: Any, ctx: ContextoPasso) -> dict:
+    # Modelo H em sombra: o worker da IA escolhe entre as notas F e G, com o modelo só onde elas divergem.
+    r = container.generate_facet_model_h.execute(cycle_id=ctx.cycle_id, max_cost_usd=ctx.max_cost_usd,
+                                                 dry_run=ctx.dry_run)
+    return facet_model_h_summary(r, ctx.cycle_id, ctx.max_cost_usd)
+
+
 def _conhecimento_hard(container: Any, ctx: ContextoPasso) -> dict:
     # Conhecimento observado em cada hard skill (fora da nota de rubrica): é a linha que a faixa da hard skill usa.
     r = container.generate_hard_skill_knowledge.execute(cycle_id=ctx.cycle_id, limit=ctx.limit,
@@ -173,7 +181,7 @@ def _evolucao(container: Any, ctx: ContextoPasso) -> dict:
 
 # Ordem (README, "Esteira de geração"): evidencia → conhecimento_hard → etapa_1 → ler_gestor → etapa_2 → etapa_3 →
 # (com `ESTEIRA_NOTA_INDICADORES=1`: indicadores_1 e etapa_1_e logo depois de etapa_1; indicadores_2, indicadores_3,
-# calcular_notas, etapa_2_e e etapa_3_e depois de etapa_3) →
+# calcular_notas, modelo_h, etapa_2_e e etapa_3_e depois de etapa_3) →
 # referencia_hard → faixa_hard → analise (por_pessoa e visões do ciclo) → evolucao (Minha Evolução). Passo novo = uma
 # linha aqui.
 # Pesos: o conhecimento da hard skill saiu da etapa 1 (antes ia junto das facetas, como `hard_conhecimento:*`). Com
@@ -204,6 +212,9 @@ PASSOS_ETAPAS_E = (
 # Cálculo das notas A, C, D, F e G (sem LLM): depois das três extrações, sem depender delas (calcula o que já está
 # gravado; o que uma extração gravar depois volta como pendente). Peso 0: custo de LLM zero, sem teto próprio.
 PASSO_CALCULAR_NOTAS = Passo("calcular_notas", _calcular_notas, peso=0)
+# Modelo H (em sombra): lê as notas F e G, então falha do cálculo o pula. Peso 0,4: cerca de 13% das facetas chamam o
+# modelo, a uns US$ 0,05 cada, nas três etapas (~US$ 0,02 por faceta, o dobro de uma etapa de indicadores).
+PASSO_MODELO_H = Passo("modelo_h", _modelo_h, depende_de=("calcular_notas",), peso=0.4)
 
 
 def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
@@ -214,7 +225,8 @@ def nota_indicadores_ligada(ambiente: Mapping[str, str] | None = None) -> bool:
 def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
     extra = (PASSO_INDICADORES_1, PASSO_ETAPA_1_E) if com_nota_indicadores else ()
     extra_etapas = (
-        (*PASSOS_INDICADORES_ETAPAS, PASSO_CALCULAR_NOTAS, *PASSOS_ETAPAS_E) if com_nota_indicadores else ()
+        (*PASSOS_INDICADORES_ETAPAS, PASSO_CALCULAR_NOTAS, PASSO_MODELO_H, *PASSOS_ETAPAS_E)
+        if com_nota_indicadores else ()
     )
     return (
         Passo("evidencia", _evidencia, peso=0),

@@ -202,3 +202,9 @@ class FacetScoreCalculatorPort(Protocol):
     def facet_scores_calc_version(self) -> str: ...
 
     def calculate_facet_scores(self, body: dict) -> dict: ...
+
+
+class FacetModelHPort(Protocol):
+    """A IA no Modelo H em lote: um lote de linhas pendentes de um ciclo por chamada, já gravado no People por ela."""
+
+    def facet_model_h(self, body: dict) -> dict: ...

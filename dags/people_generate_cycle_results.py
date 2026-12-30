@@ -6,8 +6,9 @@ Uma execução = um ciclo (`cycle_id` obrigatório: nunca roda em todos). Uma ta
 pessoa → os passos que as outras frentes acrescentarem), mais `resumo` no fim. Acrescentar um passo é uma linha em
 `PASSOS`; esta DAG cria a tarefa sozinha. Com `ESTEIRA_NOTA_INDICADORES=1` (lida do ambiente ao importar) entram também
 os passos em sombra: `indicadores_1` (extração de indicadores) e `etapa_1_e` depois da etapa 1; `indicadores_2`,
-`indicadores_3`, `calcular_notas` (Modelos A, C, D, F e G a partir dos indicadores, sem LLM) e `etapa_2_e`/`etapa_3_e`
-(Modelo E) depois da etapa 3. `ESTEIRA_ANALISE_MODELOS` escolhe os modelos em sombra da análise (padrão `a,c,d` com a
+`indicadores_3`, `calcular_notas` (Modelos A, C, D, F e G a partir dos indicadores, sem LLM), `modelo_h`
+(Modelo H) e `etapa_2_e`/`etapa_3_e` (Modelo E) depois da etapa 3.
+`ESTEIRA_ANALISE_MODELOS` escolhe os modelos em sombra da análise (padrão `a,c,d` com a
 nota ligada).
 
 Disparo:
