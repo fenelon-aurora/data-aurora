@@ -253,7 +253,7 @@ def passos_da_esteira(com_nota_indicadores: bool) -> tuple[Passo, ...]:
 # separada por vírgula entre `MODELOS_ANALISE_SOMBRA`; valor inválido é ignorado com aviso. Sem a variável (ou vazia):
 # `a,c,d` com a nota com indicadores ligada, nenhum com ela desligada.
 VARIAVEL_ANALISE_MODELOS = "ESTEIRA_ANALISE_MODELOS"
-MODELOS_ANALISE_SOMBRA = ("a", "c", "d", "e", "f", "g")
+MODELOS_ANALISE_SOMBRA = ("a", "c", "d", "e", "f", "g", "h")
 MODELOS_ANALISE_PADRAO = ("a", "c", "d")
 
 
