@@ -312,7 +312,7 @@ RESULT_ANALYSIS_STATUSES = ("ready", "failed")
 # não manda o campo; com `b` nenhuma chamada leva o campo (ficam como antes). Não confundir com `model` da análise, que
 # é o modelo de linguagem que a escreveu.
 RESULT_MODEL_OFFICIAL = "b"
-RESULT_MODELS = ("b", "a", "c", "d", "e", "f", "g")
+RESULT_MODELS = ("b", "a", "c", "d", "e", "f", "g", "h")
 
 
 @dataclass(frozen=True)
